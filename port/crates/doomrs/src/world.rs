@@ -151,6 +151,7 @@ pub const GA_VICTORY: i32 = 7;
 pub const GA_WORLDDONE: i32 = 8;
 
 pub const SK_BABY: i32 = 0;
+pub const SK_EASY: i32 = 1;
 pub const SK_NIGHTMARE: i32 = 4;
 
 pub const PST_LIVE: i32 = 0;
@@ -459,6 +460,12 @@ pub struct World {
     pub secretexit: bool,
     /// The IWAD has a MAP31 lump (for `G_SecretExitLevel`).
     pub has_map31: bool,
+    /// `gametic` (the tic `G_Ticker` is running; `A_Tracer` reads it).
+    pub gametic: i32,
+    /// The boss brain's spawn targets and toggles (monsters.rs).
+    pub brain: crate::monsters::BrainVars,
+    /// `PIT_VileCheck`'s globals (monsters.rs).
+    pub vile: crate::monsters::VileVars,
 }
 
 impl World {
@@ -505,6 +512,9 @@ impl World {
             gameaction: 0,
             secretexit: false,
             has_map31: false,
+            gametic: 0,
+            brain: Default::default(),
+            vile: Default::default(),
         }
     }
 
