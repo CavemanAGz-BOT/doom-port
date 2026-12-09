@@ -1,14 +1,5 @@
 //! Light thinkers: p_lights.c.
 
-#![allow(unused_imports, unused_variables)]
-use crate::angle::point_to_angle2;
-use crate::fixed::{fixed_div, fixed_mul, Fixed, FRACBITS, FRACUNIT};
-use crate::info::{self, Action, MobjInfo, State};
-use crate::level::{Level, MapThing, MAPBLOCKSHIFT};
-use crate::maputl::aprox_distance;
-use crate::random::Random;
-use crate::sounds;
-use crate::tables::{finecosine, finesine, ANG180, ANG270, ANG45, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINEMASK};
 use crate::world::*;
 
 impl World {
@@ -147,5 +138,61 @@ impl World {
             _ => {}
         }
         self.thinkers[id].kind = ThinkerKind::Glow(g);
+    }
+
+    /// `EV_StartLightStrobing` for a line with tag `tag`.
+    pub fn ev_start_light_strobing(&mut self, tag: i16) {
+        let mut secnum = -1;
+        loop {
+            secnum = self.find_sector_from_tag(tag, secnum);
+            if secnum < 0 {
+                break;
+            }
+            let sec = secnum as usize;
+            if self.level.sectors[sec].specialdata.is_some() {
+                continue;
+            }
+            self.spawn_strobe_flash(sec, SLOWDARK, false);
+        }
+    }
+
+    /// `EV_TurnTagLightsOff` for a line with tag `tag`.
+    pub fn ev_turn_tag_lights_off(&mut self, tag: i16) {
+        for j in 0..self.level.sectors.len() {
+            if self.level.sectors[j].tag == tag {
+                let mut min = i32::from(self.level.sectors[j].lightlevel);
+                for &l in &self.level.sectors[j].lines {
+                    let Some(tsec) = self.level.next_sector(l, j) else { continue };
+                    let ll = i32::from(self.level.sectors[tsec].lightlevel);
+                    if ll < min {
+                        min = ll;
+                    }
+                }
+                self.level.sectors[j].lightlevel = min as i16;
+            }
+        }
+    }
+
+    /// `EV_LightTurnOn` for a line with tag `tag`. `bright` 0 means the
+    /// brightest neighbour (and, as in the original, the value found then
+    /// carries over to the next tagged sectors).
+    pub fn ev_light_turn_on(&mut self, tag: i16, mut bright: i32) {
+        for i in 0..self.level.sectors.len() {
+            if self.level.sectors[i].tag == tag {
+                // bright = 0 means to search
+                // for highest light level
+                // surrounding sector
+                if bright == 0 {
+                    for &l in &self.level.sectors[i].lines {
+                        let Some(temp) = self.level.next_sector(l, i) else { continue };
+                        let ll = i32::from(self.level.sectors[temp].lightlevel);
+                        if ll > bright {
+                            bright = ll;
+                        }
+                    }
+                }
+                self.level.sectors[i].lightlevel = bright as i16;
+            }
+        }
     }
 }
