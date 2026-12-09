@@ -10,7 +10,7 @@ use doomrs::game::Game;
 use doomrs::mainloop::{Hooks, MainLoop, GS_LEVEL};
 use doomrs::trace::Fnv64;
 use doomrs::wad::{Wad, WadError};
-use doomrs::world::TicCmd;
+use doomrs::world::{TicCmd, GA_NOTHING};
 
 use crate::script::Script;
 use crate::wadmode::Stop;
@@ -92,10 +92,23 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         return Err(fail(&mut g, &mut hooks, &ml, None, 0));
     }
     hooks.flush_sound(&mut g);
+    let mut c = 0;
     for k in 1..=sc.tics {
         let t = 1000u32.wrapping_add(((k as u64 * 1000) / 35) as u32);
         if g.world.snd.vclock < t {
             g.world.snd.vclock = t;
+        }
+        while c < sc.calls.len() && sc.calls[c].tick <= k {
+            let call = sc.calls[c];
+            if call.tick == k && ml.gamestate == GS_LEVEL && g.world.gameaction == GA_NOTHING {
+                let _ = writeln!(hooks.out, "C {} {}", k, if call.secret { "secretexit" } else { "exit" });
+                if call.secret {
+                    g.world.secret_exit_level();
+                } else {
+                    g.world.exit_level();
+                }
+            }
+            c += 1;
         }
         if let Err(e) = ml.tick(&mut g, &mut hooks) {
             return Err(fail(&mut g, &mut hooks, &ml, Some(e), k));

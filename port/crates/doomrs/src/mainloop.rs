@@ -9,9 +9,10 @@
 //! moves when the game sleeps or when the harness moves it forward.
 
 use crate::bsp::{render_player_view, ViewSize};
+use crate::finish::{self, Finale, Intermission, Next};
 use crate::game::Game;
 use crate::wad::WadError;
-use crate::world::{TicCmd, BT_SPECIAL, GA_COMPLETED, GA_LOADLEVEL, GA_NOTHING, MAXPLAYERS, PST_REBORN};
+use crate::world::{TicCmd, BT_SPECIAL, GA_COMPLETED, GA_LOADLEVEL, GA_NOTHING, GA_VICTORY, GA_WORLDDONE, MAXPLAYERS, PST_REBORN};
 
 pub const GS_LEVEL: i32 = 0;
 pub const GS_INTERMISSION: i32 = 1;
@@ -49,6 +50,9 @@ pub struct MainLoop {
     pub framecount: i32,
     /// The view size `D_Display` draws with (screenblocks 10, high detail).
     vs: ViewSize,
+    /// The intermission and the finale.
+    wi: Intermission,
+    fin: Finale,
 }
 
 impl Default for MainLoop {
@@ -71,6 +75,8 @@ impl MainLoop {
             wipegamestate: GS_DEMOSCREEN,
             framecount: 0,
             vs: ViewSize::new(10, 0),
+            wi: Intermission::default(),
+            fin: Finale::default(),
         }
     }
 
@@ -208,8 +214,19 @@ impl MainLoop {
             match g.world.gameaction {
                 GA_LOADLEVEL => self.do_load_level(g)?,
                 GA_COMPLETED => {
-                    g.world.missing("G_DoCompleted (intermission)");
-                    return Ok(());
+                    // G_DoCompleted
+                    if let Some(wm) = finish::do_completed(g) {
+                        self.gamestate = GS_INTERMISSION;
+                        self.wi.start(g, wm);
+                    }
+                }
+                GA_VICTORY => self.start_finale(g)?,
+                GA_WORLDDONE => {
+                    // G_DoWorldDone
+                    self.gamestate = GS_LEVEL;
+                    g.world.gamemap = self.wi.next_map() + 1;
+                    self.do_load_level(g)?;
+                    g.world.gameaction = GA_NOTHING;
                 }
                 other => {
                     g.world.missing(&format!("gameaction {other}"));
@@ -241,14 +258,28 @@ impl MainLoop {
             g.world.rnd.m_random();
             // HU_Ticker: the message is shown, and taken from the player.
             g.world.players[cp].message = None;
+        } else if self.gamestate == GS_INTERMISSION {
+            if self.wi.ticker(g)? == Next::WorldDone && finish::world_done(g) {
+                self.start_finale(g)?;
+            }
+        } else if self.gamestate == GS_FINALE {
+            if self.fin.ticker(g)? == Next::ForceWipe {
+                self.wipegamestate = -1;
+            }
         } else {
-            g.world.missing("G_Ticker: not in a level");
+            g.world.missing("G_Ticker: demo screen");
         }
         hooks.after_ticker(g, self);
         Ok(())
     }
 
-    /// `G_DoLoadLevel` after a reborn.
+    /// `F_StartFinale`.
+    fn start_finale(&mut self, g: &mut Game) -> Result<(), WadError> {
+        self.gamestate = GS_FINALE;
+        self.fin.start(g)
+    }
+
+    /// `G_DoLoadLevel`.
     fn do_load_level(&mut self, g: &mut Game) -> Result<(), WadError> {
         if self.wipegamestate == GS_LEVEL {
             self.wipegamestate = -1; // force a wipe
@@ -267,8 +298,6 @@ impl MainLoop {
         if self.gamestate == GS_LEVEL && self.gametic != 0 {
             let cp = g.world.consoleplayer;
             render_player_view(&mut g.world, &self.vs, cp);
-        } else if self.gamestate != GS_LEVEL {
-            g.world.missing("D_Display: not in a level");
         }
         self.wipegamestate = self.gamestate;
         if !wipe {
