@@ -1,6 +1,7 @@
 //! The main loop with the harness's virtual clock: `D_DoomLoop` and
 //! `doomgeneric_Tick` (d_main.c), `TryRunTics`/`NetUpdate`/`BuildNewTic`
-//! (d_loop.c, single player, ticdup 1, new sync), `RunTic` (d_net.c),
+//! (d_loop.c, single player, ticdup 1, the old sync code doomgeneric's
+//! `D_StartNetGame` selects), `RunTic` (d_net.c),
 //! `G_Ticker` (g_game.c), `I_GetTime`/`I_GetTimeMS`/`I_Sleep` (i_timer.c)
 //! and the timing of `D_Display`'s screen wipe.
 //!
@@ -106,12 +107,8 @@ impl MainLoop {
     /// `BuildNewTic`.
     fn build_new_tic(&mut self, hooks: &mut dyn Hooks) -> bool {
         let gameticdiv = self.gametic;
-        // If playing single player, do not allow tics to buffer up very far
-        if self.maketic - gameticdiv > 2 {
-            return false;
-        }
-        // Never go more than ~200ms ahead
-        if self.maketic - gameticdiv > 8 {
+        // (new_sync is false)
+        if self.maketic - gameticdiv >= 5 {
             return false;
         }
         let cmd = hooks.build_ticcmd(self.maketic);
@@ -145,12 +142,19 @@ impl MainLoop {
     pub fn try_run_tics(&mut self, g: &mut Game, hooks: &mut dyn Hooks) -> Result<(), WadError> {
         // get real tics
         let entertic = self.get_time(g);
+        let realtics = entertic - self.oldentertics;
         self.oldentertics = entertic;
         self.net_update(g, hooks);
         let mut lowtic = self.maketic;
         let availabletics = lowtic - self.gametic;
-        // decide how many tics to run
-        let mut counts = availabletics;
+        // decide how many tics to run (the old sync code)
+        let mut counts = if realtics < availabletics - 1 {
+            realtics + 1
+        } else if realtics < availabletics {
+            realtics
+        } else {
+            availabletics
+        };
         if counts < 1 {
             counts = 1;
         }

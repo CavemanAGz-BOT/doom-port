@@ -143,7 +143,13 @@ impl World {
                 (m.x, m.y)
             }
             SoundOrigin::Sector(s) => self.level.sectors[s].soundorg,
-            SoundOrigin::Button(b) => self.buttonlist[b].soundorg,
+            // P_UpdateSpecials passes &buttonlist[b].soundorg, the address
+            // of the pointer field, as the origin. Read as a mobj (64-bit
+            // layout), x is the next button's btimer and y its padding.
+            SoundOrigin::Button(b) => match self.buttonlist.get(b + 1) {
+                Some(next) => (next.btimer, 0),
+                None => (0, 0),
+            },
         }
     }
 
