@@ -685,13 +685,3 @@ impl World {
         }
     }
 }
-
-// TEMP STUBS (fork A provides)
-impl World {
-    /// `P_SpawnPlayerMissile` (temporary stub).
-    pub fn spawn_player_missile(&mut self, source: usize, type_: i32) {
-        let _ = (source, type_);
-        self.missing("P_SpawnPlayerMissile");
-    }
-}
-// END TEMP STUBS
