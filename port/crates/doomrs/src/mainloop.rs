@@ -400,3 +400,50 @@ impl Melt {
         !self.go
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wad::Wad;
+
+    struct Idle {
+        tics_dumped: i32,
+    }
+
+    impl Hooks for Idle {
+        fn build_ticcmd(&mut self, _maketic: i32) -> TicCmd {
+            TicCmd::default()
+        }
+        fn after_ticker(&mut self, _g: &mut Game, ml: &MainLoop) {
+            if ml.gamestate == GS_LEVEL {
+                self.tics_dumped += 1;
+            }
+        }
+    }
+
+    /// The reference runs 1364 tics and presents 1442 frames (42 of them
+    /// the opening wipe) in 1400 harness ticks when nothing interrupts.
+    #[test]
+    fn idle_timing() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../ref/wads/freedoom2.wad");
+        let mut wad = Wad::new();
+        assert!(wad.add_file(path.as_bytes()).unwrap());
+        wad.generate_hash_table();
+        let args: Vec<Vec<u8>> = ["doomref", "-iwad", path, "-warp", "1", "-nomonsters"]
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect();
+        let mut g = Game::start(wad, path.as_bytes(), &args).unwrap().unwrap();
+        let mut ml = MainLoop::new();
+        let mut h = Idle { tics_dumped: 0 };
+        ml.start(&mut g, &mut h).unwrap();
+        assert_eq!((ml.gametic, ml.framecount), (1, 42));
+        for k in 1..=1400u64 {
+            let t = 1000 + (k * 1000 / 35) as u32;
+            g.world.snd.vclock = g.world.snd.vclock.max(t);
+            ml.tick(&mut g, &mut h).unwrap();
+        }
+        assert!(g.world.unimplemented.is_none());
+        assert_eq!((ml.gametic, ml.framecount, h.tics_dumped), (1364, 1442, 1364));
+    }
+}
