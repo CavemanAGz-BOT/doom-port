@@ -1,14 +1,9 @@
 //! The player: p_user.c.
 
-#![allow(unused_imports, unused_variables)]
 use crate::angle::point_to_angle2;
-use crate::fixed::{fixed_div, fixed_mul, Fixed, FRACBITS, FRACUNIT};
-use crate::info::{self, Action, MobjInfo, State};
-use crate::level::{Level, MapThing, MAPBLOCKSHIFT};
-use crate::maputl::aprox_distance;
-use crate::random::Random;
-use crate::sounds;
-use crate::tables::{finecosine, finesine, ANG180, ANG270, ANG45, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINEMASK};
+use crate::fixed::{fixed_mul, Fixed, FRACUNIT};
+use crate::info;
+use crate::tables::{finecosine, finesine, ANG180, ANG90, ANGLETOFINESHIFT, FINEANGLES, FINEMASK};
 use crate::world::*;
 
 impl World {
@@ -119,7 +114,7 @@ impl World {
             self.mo_mut(mo).flags &= !info::MF_JUSTATTACKED;
         }
         if self.players[pn].playerstate == PST_DEAD {
-            self.missing("P_DeathThink");
+            self.death_think(pn);
             return;
         }
         // Move around.
@@ -141,13 +136,38 @@ impl World {
             self.players[pn].cmd.buttons = 0;
         }
         let cmd = self.players[pn].cmd;
-        if cmd.buttons & BT_SPECIAL == 0 && cmd.buttons & BT_CHANGE != 0 {
-            self.missing("P_PlayerThink: weapon change");
+        if cmd.buttons & BT_CHANGE != 0 {
+            // The actual changing of the weapon is done
+            //  when the weapon psprite can do it
+            //  (read: not in the middle of an attack).
+            let gamemode = self.gamemode;
+            let p = &mut self.players[pn];
+            let mut newweapon = i32::from((cmd.buttons & BT_WEAPONMASK) >> BT_WEAPONSHIFT);
+            if newweapon == WP_FIST
+                && p.weaponowned[WP_CHAINSAW as usize] != 0
+                && !(p.readyweapon == WP_CHAINSAW && p.powers[PW_STRENGTH] != 0)
+            {
+                newweapon = WP_CHAINSAW;
+            }
+            if gamemode == GameMode::Commercial
+                && newweapon == WP_SHOTGUN
+                && p.weaponowned[WP_SUPERSHOTGUN as usize] != 0
+                && p.readyweapon != WP_SUPERSHOTGUN
+            {
+                newweapon = WP_SUPERSHOTGUN;
+            }
+            if p.weaponowned[newweapon as usize] != 0 && newweapon != p.readyweapon {
+                // Do not go to plasma or BFG in shareware,
+                //  even if cheated.
+                if (newweapon != WP_PLASMA && newweapon != WP_BFG) || gamemode != GameMode::Shareware {
+                    p.pendingweapon = newweapon;
+                }
+            }
         }
         // check for use
         if cmd.buttons & BT_USE != 0 {
             if self.players[pn].usedown == 0 {
-                self.missing("P_UseLines");
+                self.use_lines(pn);
                 self.players[pn].usedown = 1;
             }
         } else {
@@ -199,6 +219,58 @@ impl World {
             }
         } else {
             p.fixedcolormap = 0;
+        }
+    }
+
+    /// `P_DeathThink`: fall on your face when dying; decrease POV height to
+    /// floor height.
+    pub(crate) fn death_think(&mut self, pn: usize) {
+        const ANG5: u32 = ANG90 / 18;
+        self.move_psprites(pn);
+        let mo = self.players[pn].mo.expect("player has a mobj");
+        // fall to the ground
+        let p = &mut self.players[pn];
+        if p.viewheight > 6 * FRACUNIT {
+            p.viewheight -= FRACUNIT;
+        }
+        if p.viewheight < 6 * FRACUNIT {
+            p.viewheight = 6 * FRACUNIT;
+        }
+        p.deltaviewheight = 0;
+        self.onground = self.mo(mo).z <= self.mo(mo).floorz;
+        self.calc_height(pn);
+        match self.players[pn].attacker {
+            Some(att) if att != mo => {
+                let (ax, ay) = (self.mo(att).x, self.mo(att).y);
+                let (mx, my, mangle) = {
+                    let m = self.mo(mo);
+                    (m.x, m.y, m.angle)
+                };
+                let angle = point_to_angle2(mx, my, ax, ay);
+                let delta = angle.wrapping_sub(mangle);
+                if delta < ANG5 || delta > ANG5.wrapping_neg() {
+                    // Looking at killer,
+                    //  so fade damage flash down.
+                    self.mo_mut(mo).angle = angle;
+                    if self.players[pn].damagecount != 0 {
+                        self.players[pn].damagecount -= 1;
+                    }
+                } else if delta < ANG180 {
+                    let m = self.mo_mut(mo);
+                    m.angle = m.angle.wrapping_add(ANG5);
+                } else {
+                    let m = self.mo_mut(mo);
+                    m.angle = m.angle.wrapping_sub(ANG5);
+                }
+            }
+            _ => {
+                if self.players[pn].damagecount != 0 {
+                    self.players[pn].damagecount -= 1;
+                }
+            }
+        }
+        if self.players[pn].cmd.buttons & BT_USE != 0 {
+            self.players[pn].playerstate = PST_REBORN;
         }
     }
 }
