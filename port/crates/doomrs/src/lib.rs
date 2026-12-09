@@ -6,12 +6,20 @@
 #![forbid(unsafe_code)]
 
 pub mod angle;
+pub mod bsp;
+pub mod dump;
 pub mod fixed;
+pub mod game;
+pub mod info;
+pub mod level;
 pub mod maputl;
 pub mod random;
 pub mod rdata;
+pub mod sight;
+pub mod sounds;
 pub mod tables;
 mod tables_data;
 pub mod trace;
 pub mod video;
 pub mod wad;
+pub mod world;
