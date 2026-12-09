@@ -379,14 +379,6 @@ impl World {
     }
 
     // ------------------------------------------------------------ AI
-
-    /// `fastparm` or nightmare: the monsters' fast settings are in effect.
-    /// G_InitNew gives MT_TROOPSHOT speed 20 exactly when it applies them,
-    /// so that speed tells.
-    fn fast_monsters(&self) -> bool {
-        self.mobjinfo[info::MT_TROOPSHOT as usize].speed == 20 << 16
-    }
-
     /// `P_CheckMeleeRange`.
     pub(crate) fn check_melee_range(&mut self, actor: usize) -> bool {
         let Some(pl) = self.mo(actor).target else {
@@ -652,7 +644,7 @@ impl World {
         // do not attack twice in a row
         if self.mo(actor).flags & info::MF_JUSTATTACKED != 0 {
             self.mo_mut(actor).flags &= !info::MF_JUSTATTACKED;
-            if self.gameskill != SK_NIGHTMARE && !self.fast_monsters() {
+            if self.gameskill != SK_NIGHTMARE && !self.fastparm {
                 self.new_chase_dir(actor);
             }
             return;
@@ -667,7 +659,7 @@ impl World {
         }
         // check for missile attack
         if info.missilestate != 0
-            && !(self.gameskill < SK_NIGHTMARE && !self.fast_monsters() && self.mo(actor).movecount != 0)
+            && !(self.gameskill < SK_NIGHTMARE && !self.fastparm && self.mo(actor).movecount != 0)
             && self.check_missile_range(actor)
         {
             self.set_mobj_state(actor, info.missilestate);

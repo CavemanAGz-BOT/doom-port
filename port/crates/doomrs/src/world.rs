@@ -427,6 +427,8 @@ pub struct World {
     pub netgame: bool,
     pub nomonsters: bool,
     pub respawnmonsters: bool,
+    /// `fastparm` (-fast).
+    pub fastparm: bool,
     pub leveltime: i32,
     pub totalkills: i32,
     pub totalitems: i32,
@@ -489,6 +491,7 @@ impl World {
             netgame: false,
             nomonsters: false,
             respawnmonsters: false,
+            fastparm: false,
             leveltime: 0,
             totalkills: 0,
             totalitems: 0,
