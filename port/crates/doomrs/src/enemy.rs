@@ -37,6 +37,45 @@ impl World {
             Action::BrainScream => self.a_brain_scream(id),
             Action::BrainExplode => self.a_brain_explode(id),
             Action::BrainDie => self.exit_level(),
+            Action::Chase => self.a_chase(id),
+            Action::FaceTarget => self.a_face_target(id),
+            Action::PosAttack => self.a_pos_attack(id),
+            Action::SPosAttack => self.a_spos_attack(id),
+            Action::CPosAttack => self.a_cpos_attack(id),
+            Action::CPosRefire => self.a_cpos_refire(id),
+            Action::SpidRefire => self.a_spid_refire(id),
+            Action::BspiAttack => self.a_bspi_attack(id),
+            Action::TroopAttack => self.a_troop_attack(id),
+            Action::SargAttack => self.a_sarg_attack(id),
+            Action::HeadAttack => self.a_head_attack(id),
+            Action::CyberAttack => self.a_cyber_attack(id),
+            Action::BruisAttack => self.a_bruis_attack(id),
+            Action::SkullAttack => self.a_skull_attack(id),
+            Action::Hoof => self.a_hoof(id),
+            Action::Metal => self.a_metal(id),
+            Action::BabyMetal => self.a_baby_metal(id),
+            Action::KeenDie => self.a_keen_die(id),
+            Action::SkelMissile => self.a_skel_missile(id),
+            Action::Tracer => self.a_tracer(id),
+            Action::SkelWhoosh => self.a_skel_whoosh(id),
+            Action::SkelFist => self.a_skel_fist(id),
+            Action::VileChase => self.a_vile_chase(id),
+            Action::VileStart => self.a_vile_start(id),
+            Action::VileTarget => self.a_vile_target(id),
+            Action::VileAttack => self.a_vile_attack(id),
+            Action::StartFire => self.a_start_fire(id),
+            Action::FireCrackle => self.a_fire_crackle(id),
+            Action::Fire => self.a_fire(id),
+            Action::FatRaise => self.a_fat_raise(id),
+            Action::FatAttack1 => self.a_fat_attack1(id),
+            Action::FatAttack2 => self.a_fat_attack2(id),
+            Action::FatAttack3 => self.a_fat_attack3(id),
+            Action::PainAttack => self.a_pain_attack(id),
+            Action::PainDie => self.a_pain_die(id),
+            Action::BrainAwake => self.a_brain_awake(id),
+            Action::BrainSpit => self.a_brain_spit(id),
+            Action::SpawnSound => self.a_spawn_sound(id),
+            Action::SpawnFly => self.a_spawn_fly(id),
             other => self.missing(&format!("mobj action {other:?}")),
         }
     }
@@ -336,5 +375,97 @@ impl World {
         if t.tics < 1 {
             t.tics = 1;
         }
+    }
+
+    // ------------------------------------------------------------ AI (stubs, to port)
+
+    /// `A_Chase`.
+    pub(crate) fn a_chase(&mut self, _actor: usize) {
+        self.missing("A_Chase");
+    }
+
+    /// `A_FaceTarget`.
+    pub(crate) fn a_face_target(&mut self, _actor: usize) {
+        self.missing("A_FaceTarget");
+    }
+
+    /// `A_PosAttack`.
+    pub(crate) fn a_pos_attack(&mut self, _actor: usize) {
+        self.missing("A_PosAttack");
+    }
+
+    /// `A_SPosAttack`.
+    pub(crate) fn a_spos_attack(&mut self, _actor: usize) {
+        self.missing("A_SPosAttack");
+    }
+
+    /// `A_CPosAttack`.
+    pub(crate) fn a_cpos_attack(&mut self, _actor: usize) {
+        self.missing("A_CPosAttack");
+    }
+
+    /// `A_CPosRefire`.
+    pub(crate) fn a_cpos_refire(&mut self, _actor: usize) {
+        self.missing("A_CPosRefire");
+    }
+
+    /// `A_SpidRefire`.
+    pub(crate) fn a_spid_refire(&mut self, _actor: usize) {
+        self.missing("A_SpidRefire");
+    }
+
+    /// `A_BspiAttack`.
+    pub(crate) fn a_bspi_attack(&mut self, _actor: usize) {
+        self.missing("A_BspiAttack");
+    }
+
+    /// `A_TroopAttack`.
+    pub(crate) fn a_troop_attack(&mut self, _actor: usize) {
+        self.missing("A_TroopAttack");
+    }
+
+    /// `A_SargAttack`.
+    pub(crate) fn a_sarg_attack(&mut self, _actor: usize) {
+        self.missing("A_SargAttack");
+    }
+
+    /// `A_HeadAttack`.
+    pub(crate) fn a_head_attack(&mut self, _actor: usize) {
+        self.missing("A_HeadAttack");
+    }
+
+    /// `A_CyberAttack`.
+    pub(crate) fn a_cyber_attack(&mut self, _actor: usize) {
+        self.missing("A_CyberAttack");
+    }
+
+    /// `A_BruisAttack`.
+    pub(crate) fn a_bruis_attack(&mut self, _actor: usize) {
+        self.missing("A_BruisAttack");
+    }
+
+    /// `A_SkullAttack`.
+    pub(crate) fn a_skull_attack(&mut self, _actor: usize) {
+        self.missing("A_SkullAttack");
+    }
+
+    /// `A_Hoof`.
+    pub(crate) fn a_hoof(&mut self, _actor: usize) {
+        self.missing("A_Hoof");
+    }
+
+    /// `A_Metal`.
+    pub(crate) fn a_metal(&mut self, _actor: usize) {
+        self.missing("A_Metal");
+    }
+
+    /// `A_BabyMetal`.
+    pub(crate) fn a_baby_metal(&mut self, _actor: usize) {
+        self.missing("A_BabyMetal");
+    }
+
+    /// `A_KeenDie`.
+    pub(crate) fn a_keen_die(&mut self, _actor: usize) {
+        self.missing("A_KeenDie");
     }
 }
