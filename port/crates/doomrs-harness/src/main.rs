@@ -7,6 +7,7 @@
 
 mod mathmode;
 mod script;
+mod wadmode;
 
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::ExitCode;
@@ -42,7 +43,7 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "math" {
+    if mode != "math" && mode != "wad" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
@@ -60,11 +61,20 @@ fn main() -> ExitCode {
         }
     }
 
-    let (end, code) = match mathmode::run(&sc, &mut out) {
+    let res = if mode == "math" {
+        mathmode::run(&sc, &mut out).map_err(wadmode::Stop::Die)
+    } else {
+        wadmode::run(&sc, &mut out)
+    };
+    let (end, code) = match res {
         Ok(()) => ("done", 0),
-        Err(msg) => {
+        Err(wadmode::Stop::Die(msg)) => {
             eprintln!("doomrs-harness: {msg}");
             ("error", 2)
+        }
+        Err(wadmode::Stop::Error(e)) => {
+            eprintln!("{e}");
+            ("error", 1)
         }
     };
     out.extend_from_slice(format!("END {end} frames=0 tick=0\n").as_bytes());

@@ -12,3 +12,4 @@ pub mod random;
 pub mod tables;
 mod tables_data;
 pub mod trace;
+pub mod wad;
