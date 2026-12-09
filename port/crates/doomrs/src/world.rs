@@ -143,6 +143,13 @@ pub enum GameVersion {
     Chex,
 }
 
+pub const GA_NOTHING: i32 = 0;
+pub const GA_LOADLEVEL: i32 = 1;
+pub const GA_NEWGAME: i32 = 2;
+pub const GA_COMPLETED: i32 = 6;
+pub const GA_VICTORY: i32 = 7;
+pub const GA_WORLDDONE: i32 = 8;
+
 pub const SK_BABY: i32 = 0;
 pub const SK_NIGHTMARE: i32 = 4;
 
@@ -459,6 +466,8 @@ pub struct World {
     pub gameaction: i32,
     /// `secretexit` of g_game.c.
     pub secretexit: bool,
+    /// The IWAD has a MAP31 lump (for `G_SecretExitLevel`).
+    pub has_map31: bool,
 }
 
 impl World {
@@ -505,6 +514,7 @@ impl World {
             textureheight: Vec::new(),
             gameaction: 0,
             secretexit: false,
+            has_map31: false,
         }
     }
 
@@ -512,6 +522,19 @@ impl World {
         if self.unimplemented.is_none() {
             self.unimplemented = Some(what.to_string());
         }
+    }
+
+    /// `G_ExitLevel`.
+    pub fn exit_level(&mut self) {
+        self.secretexit = false;
+        self.gameaction = GA_COMPLETED;
+    }
+
+    /// `G_SecretExitLevel`.
+    pub fn secret_exit_level(&mut self) {
+        // IF NO WOLF3D LEVELS, NO SECRET EXIT!
+        self.secretexit = !(self.gamemode == GameMode::Commercial && !self.has_map31);
+        self.gameaction = GA_COMPLETED;
     }
 
     // ------------------------------------------------------------ thinkers
