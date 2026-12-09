@@ -406,13 +406,6 @@ pub enum SoundOrigin {
     Button(usize),
 }
 
-/// A sound the simulation started, for the sound system to play.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SoundRequest {
-    pub origin: SoundOrigin,
-    pub sfx: i32,
-}
-
 /// The play state: level, thinkers, players and the globals of doomstat.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -446,8 +439,6 @@ pub struct World {
     pub itemrespawntime: [i32; ITEMQUESIZE],
     pub iquehead: usize,
     pub iquetail: usize,
-    /// Sounds started this tic, in order (drained by the caller).
-    pub sounds: Vec<SoundRequest>,
     /// Set when the simulation reached code the port does not have yet.
     pub unimplemented: Option<String>,
     /// `onground` of p_user.c.
@@ -504,7 +495,6 @@ impl World {
             itemrespawntime: [0; ITEMQUESIZE],
             iquehead: 0,
             iquetail: 0,
-            sounds: Vec::new(),
             unimplemented: None,
             onground: false,
             mv: Default::default(),

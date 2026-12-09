@@ -9,6 +9,7 @@ mod levelmode;
 mod mathmode;
 mod patchmode;
 mod script;
+mod simmode;
 mod texturemode;
 mod wadmode;
 
@@ -46,8 +47,14 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" {
+    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" && mode != "sim" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
+        return ExitCode::from(3);
+    }
+    // Monster AI (sim_combat) is not ported yet: sim mode runs only
+    // -nomonsters games.
+    if mode == "sim" && !sc.args.iter().any(|a| a.eq_ignore_ascii_case(b"-nomonsters")) {
+        eprintln!("doomrs-harness: sim mode with monsters is not implemented yet");
         return ExitCode::from(3);
     }
 
@@ -66,6 +73,7 @@ fn main() -> ExitCode {
 
     let mut fullbuf: Option<Vec<u8>> = full.as_ref().map(|_| Vec::new());
     let mut frames = 0;
+    let mut tick = 0;
     let res = if mode == "math" {
         mathmode::run(&sc, &mut out).map_err(wadmode::Stop::Die)
     } else if mode == "texture" {
@@ -74,6 +82,19 @@ fn main() -> ExitCode {
         patchmode::run(&sc, &mut out, &mut fullbuf)
     } else if mode == "level" {
         levelmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
+    } else if mode == "sim" {
+        match simmode::run(&sc, &mut out, &mut fullbuf) {
+            Ok((f, t)) => {
+                frames = f;
+                tick = t;
+                Ok(())
+            }
+            Err((e, f, t)) => {
+                frames = f;
+                tick = t;
+                Err(e)
+            }
+        }
     } else {
         wadmode::run(&sc, &mut out)
     };
@@ -88,7 +109,7 @@ fn main() -> ExitCode {
             ("error", 1)
         }
     };
-    out.extend_from_slice(format!("END {end} frames={frames} tick=0\n").as_bytes());
+    out.extend_from_slice(format!("END {end} frames={frames} tick={tick}\n").as_bytes());
     if std::fs::write(&outpath, &out).is_err() {
         return ExitCode::from(2);
     }
