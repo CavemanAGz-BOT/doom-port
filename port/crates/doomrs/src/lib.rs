@@ -8,4 +8,5 @@
 pub mod info;
 pub mod rdata;
 pub mod trace;
+pub mod video;
 pub mod wad;
