@@ -1,0 +1,10 @@
+# Checks build offline. A dependency is only usable if its source is vendored
+# here (cargo vendor port/vendor); new vendored crates need extra approvals.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true

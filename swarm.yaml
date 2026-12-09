@@ -1,0 +1,255 @@
+version: 1
+name: doomrs
+title: "Doom rewritten in safe Rust, identical frame for frame"
+summary: "The Doom engine (doomgeneric, GPL-2.0) rewritten from scratch in safe Rust. For the same inputs, every frame, sound and tic of game state must be identical to the C original, which is in the repo and is the specification; Freedoom's free IWADs are the game data."
+tags: [doom, rust, porting, game-engine, differential]
+license: GPL-2.0-only
+legal_notes: "The port derives from the GPL-2.0 Doom source (doomgeneric). The IWADs in ref/wads are Freedoom 0.13.0 (BSD-style licence, ref/wads/COPYING-freedoom.txt). No id Software game data is in the repo."
+
+acceptance:
+  finished_when: "The whole Doom engine runs in safe Rust and, given the same inputs, every frame it draws, every sound and music event and the game state of every tic are identical to the C original (doomgeneric), for title screens, demos, gameplay, menus, intermissions and finales."
+  matches_an_original: true
+  expectations:
+    - {id: frames, what: "Every frame the Rust port draws is identical, pixel for pixel and palette colour for colour, to the C original's frame for the same keyboard input: title and demos, gameplay, status bar, automap, menus, intermissions and finales.", checks: [diff_game_attract, diff_game_play, diff_game_menus, diff_game_finish]}
+    - {id: simulation, what: "The game simulation matches tic for tic: the player, every monster, projectile, door, lift and light has the same state as in the original after every tic.", checks: [diff_level, diff_sim_move, diff_sim_combat]}
+    - {id: sound, what: "Sound effects and music start, change and stop at the same moments, on the same channels, with the same volume and stereo separation as in the original.", checks: [diff_sim_combat, diff_game_attract, diff_game_play, diff_game_menus, diff_game_finish]}
+    - {id: pieces, what: "The engine's building blocks give the original's answers on their own: fixed-point math and tables, WAD reading, patch drawing, textures and the 3D view.", checks: [diff_math, diff_wad, diff_patch, diff_texture, diff_view]}
+    - {id: safe_rust, what: "The port is safe Rust: no unsafe code, no C code linked in, no other programs run, no build scripts, and it builds offline from the repository with its unit tests passing.", checks: [suite]}
+    - {id: playable, what: "There is a doomrs program a person can play: it opens a window, takes keyboard input and plays the sound effects and music out loud.", unverified: "needs a screen, a keyboard and speakers; every check runs headless"}
+    - {id: other_wads, what: "The port also runs id Software's commercial IWADs and PWADs loaded with -file, as the original does.", unverified: "only Freedoom can be shipped in a public repo, so no check can load id's WADs"}
+  out_of_scope: ["multiplayer and network games (netcode)"]
+
+parity:
+  reference: ["ref/**"]
+  list_template: parity-list
+  cover_template: cover
+  items:
+    - {id: math, what: "Same trace as the original for fixed-point math, trig tables, angles and both random number generators (m_fixed, tables, m_random, parts of r_main and p_maputl).", kind: behaviour, checks: [diff_math]}
+    - {id: wad, what: "Same trace as the original for reading IWADs: the lump directory and name lookups (w_wad).", kind: behaviour, checks: [diff_wad]}
+    - {id: patch, what: "Same trace as the original for drawing patch graphics, plain and mirrored (v_video).", kind: behaviour, checks: [diff_patch]}
+    - {id: texture, what: "Same trace as the original for textures, composite textures, flats, colormaps and sprite frames (r_data, r_things).", kind: behaviour, checks: [diff_texture]}
+    - {id: level, what: "Same trace as the original for loading a level: every vertex, sector, side, line, seg, subsector, node, the blockmap, the reject table and the spawned things (p_setup).", kind: behaviour, checks: [diff_level]}
+    - {id: view, what: "Same trace as the original for the 3D view: walls, floors, ceilings, sky, sprites, the weapon, lighting, every screen size and detail level (r_*).", kind: behaviour, checks: [diff_view]}
+    - {id: sim_move, what: "Same trace as the original for the player moving through levels: movement, collision, stairs, doors, lifts, switches, teleporters, item pickups, tic by tic (p_* without monsters).", kind: behaviour, checks: [diff_sim_move]}
+    - {id: sim_combat, what: "Same trace as the original for combat: monster AI, every weapon, damage, death and respawning, tic by tic, including -fast and -respawn.", kind: behaviour, checks: [diff_sim_combat]}
+    - {id: game_attract, what: "Same trace as the original for the title loop with no input: title and credit screens, demo playback, screen wipes, music.", kind: behaviour, checks: [diff_game_attract]}
+    - {id: game_play, what: "Same trace as the original for playing with the keyboard: status bar, HUD messages, automap, pause, screen size, cheat codes.", kind: behaviour, checks: [diff_game_play]}
+    - {id: game_menus, what: "Same trace as the original for the menus: new game, options, sound volume, save and load, quicksave and quickload, quit.", kind: behaviour, checks: [diff_game_menus]}
+    - {id: game_finish, what: "Same trace as the original for finishing levels: exits and secret exits, intermission screens, episode-end finales and text screens.", kind: behaviour, checks: [diff_game_finish]}
+    - {id: whole_game, what: "Everything at once: the complete game, frame for frame, on fresh random scripts of every profile.", kind: behaviour, checks: [diff_game_attract, diff_game_play, diff_game_menus, diff_game_finish, diff_sim_combat], after: ["math", "wad", "patch", "texture", "level", "view", "sim_move", "sim_combat", "game_attract", "game_play", "game_menus", "game_finish"]}
+    - {id: netgame, what: "Network and multiplayer games", kind: behaviour, excluded: "multiplayer is out of scope"}
+    - {id: dehacked, what: "DEHACKED patches", kind: format, excluded: "the original is built without DEHACKED support (doomfeatures.h), so it has no behaviour to match"}
+
+environment:
+  image: "docker.io/library/rust@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85"
+  description: "Official rust:1-bookworm image (rustc 1.100.1, cargo, gcc 12, make, python3 3.11). Checks build the C reference and the Rust port offline inside it."
+
+checks:
+  - id: suite
+    kind: test-suite
+    required: true
+    output: tap
+    timeout_s: 1800
+    description: "Port builds offline, unit tests pass, safety lint passes, and every profile the port implements matches the reference on fixed cases (unimplemented profiles are skipped; a passing case may never fail or skip again)."
+    command: "sh scripts/checks/suite.sh"
+  - {id: diff_math, kind: differential, required: false, cases: 20, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'math' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py math $SWARM_SEED 20 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_wad, kind: differential, required: false, cases: 10, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'wad' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py wad $SWARM_SEED 10 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_patch, kind: differential, required: false, cases: 10, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'patch' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py patch $SWARM_SEED 10 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_texture, kind: differential, required: false, cases: 10, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'texture' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py texture $SWARM_SEED 10 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_level, kind: differential, required: false, cases: 16, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'level' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py level $SWARM_SEED 16 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_view, kind: differential, required: false, cases: 10, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'view' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py view $SWARM_SEED 10 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_sim_move, kind: differential, required: false, cases: 6, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'sim_move' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py sim_move $SWARM_SEED 6 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_sim_combat, kind: differential, required: false, cases: 6, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'sim_combat' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py sim_combat $SWARM_SEED 6 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_game_attract, kind: differential, required: false, cases: 3, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'game_attract' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py game_attract $SWARM_SEED 3 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_game_play, kind: differential, required: false, cases: 4, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'game_play' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py game_play $SWARM_SEED 4 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_game_menus, kind: differential, required: false, cases: 4, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'game_menus' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py game_menus $SWARM_SEED 4 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+  - {id: diff_game_finish, kind: differential, required: false, cases: 4, timeout_s: 2400, determinism: {single_thread: true},
+     description: "Fresh random 'game_finish' scripts: the port's trace must equal the original's.",
+     generator_command: "python3 ref/gen.py game_finish $SWARM_SEED 4 $SWARM_OUT",
+     reference_command: "sh ref/diff_ref.sh",
+     command: "sh scripts/diff_port.sh"}
+
+protected_paths: [ref/**, scripts/**, spec/**, port/Cargo.toml, port/.cargo/**, LICENSE]
+
+governance:
+  mode: open
+  approvals_required: 1
+  approvers: anyone
+  manifest_change_approvals: 2
+  rules:
+    - {name: vendored-crates, paths: ["port/vendor/**"], approvals_required: 2}
+
+task_kinds:
+  implement: {description: "Write part of the Rust port so a profile's trace matches the original's"}
+  goal: {description: "The open goal: every profile matches"}
+
+tasks:
+  source: [manifest, issues-labeled:swarm, split]
+  lease_minutes: 240
+  heartbeat_minutes: 10
+  max_open_per_owner: 2
+  splitting: true
+  list:
+    - id: port-math
+      title: "Port fixed-point math, tables and random numbers"
+      kind: implement
+      level: 1
+      group: "math"
+      statement: "Implement the 'math' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile math. The original to port: m_fixed.c, tables.c, m_random.c, the angle and distance functions of r_main.c and P_AproxDistance/P_PointOnDivlineSide of p_maputl.c. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_math]
+    - id: port-wad
+      title: "Port WAD loading"
+      kind: implement
+      level: 1
+      group: "wad"
+      statement: "Implement the 'wad' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile wad. The original to port: w_wad.c, w_file*.c: open an IWAD, read its directory, find lumps by name the way the original's hash lookup does (the last lump of a name wins). Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_wad]
+    - id: port-patch
+      title: "Port patch drawing"
+      kind: implement
+      level: 2
+      group: "patch"
+      blocked_by: [port-wad]
+      statement: "Implement the 'patch' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile patch. The original to port: v_video.c's V_DrawPatch and V_DrawPatchFlipped into a 320x200 buffer. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_patch]
+    - id: port-texture
+      title: "Port textures, flats, colormaps and sprite setup"
+      kind: implement
+      level: 2
+      group: "texture"
+      blocked_by: [port-wad]
+      statement: "Implement the 'texture' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile texture. The original to port: r_data.c (R_InitData: textures, composites, flats, sprite lumps, colormaps) and R_InitSprites of r_things.c, plus the sprite names of info.c. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_texture]
+    - id: port-level
+      title: "Port level loading and thing spawning"
+      kind: implement
+      level: 3
+      group: "level"
+      blocked_by: [port-math, port-wad, port-texture]
+      statement: "Implement the 'level' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile level. The original to port: Game startup as D_DoomMain does it with -warp, p_setup.c, the thing and state tables of info.c, P_SpawnMapThing and P_SpawnSpecials, and one tic of the game ticker. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_level]
+    - id: port-view
+      title: "Port the 3D renderer"
+      kind: implement
+      level: 4
+      group: "view"
+      blocked_by: [port-level, port-patch]
+      statement: "Implement the 'view' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile view. The original to port: r_main.c, r_bsp.c, r_segs.c, r_plane.c, r_draw.c, r_sky.c, r_things.c: walls, planes, sky, sprites, player weapon sprites, lighting, every view size and both detail levels. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_view]
+    - id: port-sim-move
+      title: "Port player movement and level specials"
+      kind: implement
+      level: 4
+      group: "sim"
+      blocked_by: [port-level]
+      statement: "Implement the 'sim' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile sim_move. The original to port: p_user.c, p_map.c, p_maputl.c, p_mobj.c, p_spec.c, p_doors.c, p_floor.c, p_ceilng.c, p_plats.c, p_lights.c, p_switch.c, p_telept.c, p_inter.c pickups, g_game.c's ticker, and the sound calls of s_sound.c, run with -nomonsters. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_sim_move]
+    - id: port-sim-combat
+      title: "Port monsters and weapons"
+      kind: implement
+      level: 5
+      group: "sim"
+      blocked_by: [port-sim-move]
+      statement: "Implement the 'sim' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile sim_combat. The original to port: p_enemy.c, p_pspr.c, p_sight.c, the damage and death code of p_inter.c, missiles, -fast and -respawn. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_sim_combat]
+    - id: port-game-attract
+      title: "Port the title loop, demo playback and wipes"
+      kind: implement
+      level: 4
+      group: "game"
+      blocked_by: [port-view, port-sim-combat]
+      statement: "Implement the 'game' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile game_attract. The original to port: d_main.c's display and demo loop, d_loop.c's TryRunTics with the virtual clock, g_game.c demo playback, f_wipe.c, the status bar and title pages, music start and stop. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_game_attract]
+    - id: port-game-play
+      title: "Port the status bar, HUD, automap and cheats"
+      kind: implement
+      level: 4
+      group: "game"
+      blocked_by: [port-game-attract]
+      statement: "Implement the 'game' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile game_play. The original to port: st_stuff.c, st_lib.c, hu_stuff.c, hu_lib.c, am_map.c, m_cheat.c, keyboard input through G_BuildTiccmd, pause and screen size keys. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_game_play]
+    - id: port-game-menus
+      title: "Port the menus, savegames and options"
+      kind: implement
+      level: 4
+      group: "game"
+      blocked_by: [port-game-attract]
+      statement: "Implement the 'game' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile game_menus. The original to port: m_menu.c with every menu, p_saveg.c save and load (into ./.savegame/ of the working directory), quicksave and quickload, gamma, detail and message toggles, quit. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_game_menus]
+    - id: port-game-finish
+      title: "Port intermissions and finales"
+      kind: implement
+      level: 4
+      group: "game"
+      blocked_by: [port-game-attract]
+      statement: "Implement the 'game' mode of doomrs-harness (spec/HARNESS.md) in the Rust port (port/crates/doomrs, port/crates/doomrs-harness) so its trace is identical to the reference's for every script ref/gen.py writes for profile game_finish. The original to port: wi_stuff.c intermission screens, f_finale.c text screens, the cast call and the episode-end art, level completion and secret exits in g_game.c. Read the C in ref/doomgeneric and ref/harness/dg_harness.c; build the reference with sh ref/build.sh and compare traces locally (README.md shows how; doomref --full FILE writes the text and pixels behind each hash). Safe Rust only. Large: propose a split if it is too big for one lease."
+      checks: [diff_game_finish]
+    - id: frontend
+      title: "A playable doomrs program: window, keyboard and sound"
+      kind: implement
+      level: 3
+      group: "frontend"
+      blocked_by: [port-game-play]
+      statement: "Add a crate port/crates/doomrs-frontend with a doomrs binary that runs the engine in a window at the original 35 tics per second, maps the keyboard to Doom keys, and plays sound effects (DMX lumps) and music (MUS lumps) out loud. Its dependencies must be vendored in port/vendor. The suite check builds and tests every crate except doomrs-frontend, so it may need system libraries the check image lacks; say in the PR how to build and run it. Reviewers judge whether it plays."
+    - id: at-parity
+      title: "The whole game matches the original frame for frame"
+      kind: goal
+      level: 5
+      goal: true
+      statement: "Finished when every parity item is met: fresh random scripts of every profile give traces identical to the reference's. Work on whichever profile still fails: run its differential locally with a few seeds, find the first differing line, and fix the port."
+
+templates:
+  parity-list:
+    title: "List parts of the original no parity item covers ({listed} listed)"
+    statement: "Find behaviour of doomgeneric (ref/doomgeneric) that no profile of ref/gen.py exercises, and propose a manifest change adding a profile and parity item for it. ref/ is protected, so this is a rule change that needs the manifest-change approvals."
+    params:
+      listed: {type: integer, minimum: 0, maximum: 2000}
+  cover:
+    title: "Make {item} match the original"
+    statement: "Fresh random scripts of the {item} profile gave a trace different from the reference's on the default branch. Reproduce it locally (README.md), find the first differing line, and fix the Rust port until the traces are identical. Do not change ref/, scripts/ or spec/."
+    params:
+      item: {type: string, pattern: "[A-Za-z0-9_]+"}

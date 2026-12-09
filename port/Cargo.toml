@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-2.0-only"
+
+[profile.release]
+# Checks run the release build. Overflow checks stay on so that arithmetic the
+# C original wraps must be written as explicit wrapping operations.
+overflow-checks = true
+debug = 1
