@@ -1,11 +1,12 @@
 //! Monster and thing actions: p_enemy.c.
 
 use crate::angle::point_to_angle2;
-use crate::fixed::{Fixed, FRACUNIT};
+use crate::fixed::{fixed_mul, Fixed, FRACUNIT};
+use crate::map::MISSILERANGE;
 use crate::info::{self, Action};
 use crate::maputl::aprox_distance;
 use crate::sounds;
-use crate::tables::{ANG270, ANG90};
+use crate::tables::{finecosine, finesine, ANG270, ANG90, ANGLETOFINESHIFT};
 use crate::world::*;
 
 impl World {
@@ -377,95 +378,561 @@ impl World {
         }
     }
 
-    // ------------------------------------------------------------ AI (stubs, to port)
+    // ------------------------------------------------------------ AI
 
-    /// `A_Chase`.
-    pub(crate) fn a_chase(&mut self, _actor: usize) {
-        self.missing("A_Chase");
+    /// `fastparm` or nightmare: the monsters' fast settings are in effect.
+    /// G_InitNew gives MT_TROOPSHOT speed 20 exactly when it applies them,
+    /// so that speed tells.
+    fn fast_monsters(&self) -> bool {
+        self.mobjinfo[info::MT_TROOPSHOT as usize].speed == 20 << 16
+    }
+
+    /// `P_CheckMeleeRange`.
+    pub(crate) fn check_melee_range(&mut self, actor: usize) -> bool {
+        let Some(pl) = self.mo(actor).target else {
+            return false;
+        };
+        let (a, p) = (self.mo(actor), self.mo(pl));
+        let dist = aprox_distance(p.x.wrapping_sub(a.x), p.y.wrapping_sub(a.y));
+        let radius = self.mobjinfo[p.type_ as usize].radius;
+        if dist >= (MELEERANGE - 20 * FRACUNIT).wrapping_add(radius) {
+            return false;
+        }
+        self.check_sight(actor, pl)
+    }
+
+    /// `P_CheckMissileRange`.
+    fn check_missile_range(&mut self, actor: usize) -> bool {
+        let target = self.mo(actor).target.expect("missile range without a target");
+        if !self.check_sight(actor, target) {
+            return false;
+        }
+        if self.mo(actor).flags & info::MF_JUSTHIT != 0 {
+            // the target just hit the enemy, so fight back!
+            self.mo_mut(actor).flags &= !info::MF_JUSTHIT;
+            return true;
+        }
+        if self.mo(actor).reactiontime != 0 {
+            return false; // do not attack yet
+        }
+        let (a, t) = (self.mo(actor), self.mo(target));
+        let mut dist = aprox_distance(a.x.wrapping_sub(t.x), a.y.wrapping_sub(t.y)).wrapping_sub(64 * FRACUNIT);
+        let ty = a.type_;
+        if self.mobjinfo[ty as usize].meleestate == 0 {
+            dist = dist.wrapping_sub(128 * FRACUNIT); // no melee attack, so fire more
+        }
+        dist >>= 16;
+        if ty == info::MT_VILE && dist > 14 * 64 {
+            return false; // too far away
+        }
+        if ty == info::MT_UNDEAD {
+            if dist < 196 {
+                return false; // close for fist attack
+            }
+            dist >>= 1;
+        }
+        if ty == info::MT_CYBORG || ty == info::MT_SPIDER || ty == info::MT_SKULL {
+            dist >>= 1;
+        }
+        if dist > 200 {
+            dist = 200;
+        }
+        if ty == info::MT_CYBORG && dist > 160 {
+            dist = 160;
+        }
+        self.rnd.p_random() >= dist
+    }
+
+    /// `P_Move`: move in the current direction; false if the move is
+    /// blocked.
+    fn p_move(&mut self, actor: usize) -> bool {
+        const XSPEED: [Fixed; 8] = [FRACUNIT, 47000, 0, -47000, -FRACUNIT, -47000, 0, 47000];
+        const YSPEED: [Fixed; 8] = [0, 47000, FRACUNIT, 47000, 0, -47000, -FRACUNIT, -47000];
+        let md = self.mo(actor).movedir;
+        if md == DI_NODIR {
+            return false;
+        }
+        if !(0..8).contains(&md) {
+            self.missing("Weird actor->movedir!");
+            return false;
+        }
+        let a = self.mo(actor);
+        let speed = self.mobjinfo[a.type_ as usize].speed;
+        let tryx = a.x.wrapping_add(speed.wrapping_mul(XSPEED[md as usize]));
+        let tryy = a.y.wrapping_add(speed.wrapping_mul(YSPEED[md as usize]));
+        if !self.try_move(actor, tryx, tryy) {
+            // open any specials
+            if self.mo(actor).flags & info::MF_FLOAT != 0 && self.mv.floatok {
+                // must adjust height
+                let fz = self.mv.tmfloorz;
+                let m = self.mo_mut(actor);
+                if m.z < fz {
+                    m.z = m.z.wrapping_add(FLOATSPEED);
+                } else {
+                    m.z = m.z.wrapping_sub(FLOATSPEED);
+                }
+                m.flags |= info::MF_INFLOAT;
+                return true;
+            }
+            if self.mv.spechit.is_empty() {
+                return false;
+            }
+            self.mo_mut(actor).movedir = DI_NODIR;
+            let mut good = false;
+            while let Some(ld) = self.mv.spechit.pop() {
+                // if the special is not a door that can be opened,
+                // return false
+                if self.use_special_line(actor, ld, 0) {
+                    good = true;
+                }
+            }
+            return good;
+        }
+        let m = self.mo_mut(actor);
+        m.flags &= !info::MF_INFLOAT;
+        if m.flags & info::MF_FLOAT == 0 {
+            m.z = m.floorz;
+        }
+        true
+    }
+
+    /// `P_TryWalk`.
+    fn try_walk(&mut self, actor: usize) -> bool {
+        if !self.p_move(actor) {
+            return false;
+        }
+        let r = self.rnd.p_random() & 15;
+        self.mo_mut(actor).movecount = r;
+        true
+    }
+
+    /// `P_NewChaseDir`.
+    fn new_chase_dir(&mut self, actor: usize) {
+        const OPPOSITE: [i32; 9] = [
+            DI_WEST, DI_SOUTHWEST, DI_SOUTH, DI_SOUTHEAST, DI_EAST, DI_NORTHEAST, DI_NORTH, DI_NORTHWEST, DI_NODIR,
+        ];
+        const DIAGS: [i32; 4] = [DI_NORTHWEST, DI_NORTHEAST, DI_SOUTHWEST, DI_SOUTHEAST];
+        let Some(target) = self.mo(actor).target else {
+            self.missing("P_NewChaseDir: called with no target");
+            return;
+        };
+        let olddir = self.mo(actor).movedir;
+        let turnaround = OPPOSITE[olddir as usize];
+        let (a, t) = (self.mo(actor), self.mo(target));
+        let deltax = t.x.wrapping_sub(a.x);
+        let deltay = t.y.wrapping_sub(a.y);
+        let mut d = [0i32; 3];
+        d[1] = if deltax > 10 * FRACUNIT {
+            DI_EAST
+        } else if deltax < -10 * FRACUNIT {
+            DI_WEST
+        } else {
+            DI_NODIR
+        };
+        d[2] = if deltay < -10 * FRACUNIT {
+            DI_SOUTH
+        } else if deltay > 10 * FRACUNIT {
+            DI_NORTH
+        } else {
+            DI_NODIR
+        };
+        // try direct route
+        if d[1] != DI_NODIR && d[2] != DI_NODIR {
+            let md = DIAGS[(((deltay < 0) as usize) << 1) + (deltax > 0) as usize];
+            self.mo_mut(actor).movedir = md;
+            if md != turnaround && self.try_walk(actor) {
+                return;
+            }
+        }
+        // try other directions
+        if self.rnd.p_random() > 200 || deltay.wrapping_abs() > deltax.wrapping_abs() {
+            d.swap(1, 2);
+        }
+        if d[1] == turnaround {
+            d[1] = DI_NODIR;
+        }
+        if d[2] == turnaround {
+            d[2] = DI_NODIR;
+        }
+        if d[1] != DI_NODIR {
+            self.mo_mut(actor).movedir = d[1];
+            if self.try_walk(actor) {
+                return; // either moved forward or attacked
+            }
+        }
+        if d[2] != DI_NODIR {
+            self.mo_mut(actor).movedir = d[2];
+            if self.try_walk(actor) {
+                return;
+            }
+        }
+        // there is no direct path to the player, so pick another direction.
+        if olddir != DI_NODIR {
+            self.mo_mut(actor).movedir = olddir;
+            if self.try_walk(actor) {
+                return;
+            }
+        }
+        // randomly determine direction of search
+        if self.rnd.p_random() & 1 != 0 {
+            for tdir in DI_EAST..=DI_SOUTHEAST {
+                if tdir != turnaround {
+                    self.mo_mut(actor).movedir = tdir;
+                    if self.try_walk(actor) {
+                        return;
+                    }
+                }
+            }
+        } else {
+            for tdir in (DI_EAST..=DI_SOUTHEAST).rev() {
+                if tdir != turnaround {
+                    self.mo_mut(actor).movedir = tdir;
+                    if self.try_walk(actor) {
+                        return;
+                    }
+                }
+            }
+        }
+        if turnaround != DI_NODIR {
+            self.mo_mut(actor).movedir = turnaround;
+            if self.try_walk(actor) {
+                return;
+            }
+        }
+        self.mo_mut(actor).movedir = DI_NODIR; // can not move
+    }
+
+    /// `A_Chase`: actor has a melee attack, so it tries to close as fast as
+    /// possible.
+    pub(crate) fn a_chase(&mut self, actor: usize) {
+        {
+            let m = self.mo_mut(actor);
+            if m.reactiontime != 0 {
+                m.reactiontime -= 1;
+            }
+        }
+        // modify target threshold
+        if self.mo(actor).threshold != 0 {
+            let dead = match self.mo(actor).target {
+                None => true,
+                Some(t) => self.mo(t).health <= 0,
+            };
+            let m = self.mo_mut(actor);
+            if dead {
+                m.threshold = 0;
+            } else {
+                m.threshold -= 1;
+            }
+        }
+        // turn towards movement direction if not there yet
+        {
+            let m = self.mo_mut(actor);
+            if m.movedir < 8 {
+                m.angle &= 7 << 29;
+                let delta = m.angle.wrapping_sub((m.movedir as u32) << 29) as i32;
+                if delta > 0 {
+                    m.angle = m.angle.wrapping_sub(ANG90 / 2);
+                } else if delta < 0 {
+                    m.angle = m.angle.wrapping_add(ANG90 / 2);
+                }
+            }
+        }
+        let info = self.mobjinfo[self.mo(actor).type_ as usize];
+        let target = match self.mo(actor).target {
+            Some(t) if self.mo(t).flags & info::MF_SHOOTABLE != 0 => t,
+            _ => {
+                // look for a new target
+                if self.look_for_players(actor, true) {
+                    return; // got a new target
+                }
+                self.set_mobj_state(actor, info.spawnstate);
+                return;
+            }
+        };
+        // do not attack twice in a row
+        if self.mo(actor).flags & info::MF_JUSTATTACKED != 0 {
+            self.mo_mut(actor).flags &= !info::MF_JUSTATTACKED;
+            if self.gameskill != SK_NIGHTMARE && !self.fast_monsters() {
+                self.new_chase_dir(actor);
+            }
+            return;
+        }
+        // check for melee attack
+        if info.meleestate != 0 && self.check_melee_range(actor) {
+            if info.attacksound != 0 {
+                self.start_sound(SoundOrigin::Mobj(actor), info.attacksound);
+            }
+            self.set_mobj_state(actor, info.meleestate);
+            return;
+        }
+        // check for missile attack
+        if info.missilestate != 0
+            && !(self.gameskill < SK_NIGHTMARE && !self.fast_monsters() && self.mo(actor).movecount != 0)
+            && self.check_missile_range(actor)
+        {
+            self.set_mobj_state(actor, info.missilestate);
+            self.mo_mut(actor).flags |= info::MF_JUSTATTACKED;
+            return;
+        }
+        // nomissile: possibly choose another target
+        if self.netgame
+            && self.mo(actor).threshold == 0
+            && !self.check_sight(actor, target)
+            && self.look_for_players(actor, true)
+        {
+            return; // got a new target
+        }
+        // chase towards player
+        self.mo_mut(actor).movecount -= 1;
+        if self.mo(actor).movecount < 0 || !self.p_move(actor) {
+            self.new_chase_dir(actor);
+        }
+        // make active sound
+        if info.activesound != 0 && self.rnd.p_random() < 3 {
+            self.start_sound(SoundOrigin::Mobj(actor), info.activesound);
+        }
     }
 
     /// `A_FaceTarget`.
-    pub(crate) fn a_face_target(&mut self, _actor: usize) {
-        self.missing("A_FaceTarget");
+    pub(crate) fn a_face_target(&mut self, actor: usize) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        self.mo_mut(actor).flags &= !info::MF_AMBUSH;
+        let (a, tm) = (self.mo(actor), self.mo(t));
+        let ang = point_to_angle2(a.x, a.y, tm.x, tm.y);
+        let shadow = tm.flags & info::MF_SHADOW != 0;
+        self.mo_mut(actor).angle = ang;
+        if shadow {
+            let r = self.rnd.p_random() - self.rnd.p_random();
+            let m = self.mo_mut(actor);
+            m.angle = m.angle.wrapping_add((r << 21) as u32);
+        }
+    }
+
+    /// One hitscan bullet of a monster: spread `(P_Random()-P_Random())<<20`
+    /// and `((P_Random()%5)+1)*3` damage.
+    fn monster_bullet(&mut self, actor: usize, bangle: u32, slope: Fixed) {
+        let r = self.rnd.p_random() - self.rnd.p_random();
+        let angle = bangle.wrapping_add((r << 20) as u32);
+        let damage = ((self.rnd.p_random() % 5) + 1) * 3;
+        self.line_attack(actor, angle, MISSILERANGE, slope, damage);
     }
 
     /// `A_PosAttack`.
-    pub(crate) fn a_pos_attack(&mut self, _actor: usize) {
-        self.missing("A_PosAttack");
+    pub(crate) fn a_pos_attack(&mut self, actor: usize) {
+        if self.mo(actor).target.is_none() {
+            return;
+        }
+        self.a_face_target(actor);
+        let angle = self.mo(actor).angle;
+        let slope = self.aim_line_attack(actor, angle, MISSILERANGE);
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_PISTOL);
+        self.monster_bullet(actor, angle, slope);
     }
 
     /// `A_SPosAttack`.
-    pub(crate) fn a_spos_attack(&mut self, _actor: usize) {
-        self.missing("A_SPosAttack");
+    pub(crate) fn a_spos_attack(&mut self, actor: usize) {
+        if self.mo(actor).target.is_none() {
+            return;
+        }
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_SHOTGN);
+        self.a_face_target(actor);
+        let bangle = self.mo(actor).angle;
+        let slope = self.aim_line_attack(actor, bangle, MISSILERANGE);
+        for _ in 0..3 {
+            self.monster_bullet(actor, bangle, slope);
+        }
     }
 
     /// `A_CPosAttack`.
-    pub(crate) fn a_cpos_attack(&mut self, _actor: usize) {
-        self.missing("A_CPosAttack");
+    pub(crate) fn a_cpos_attack(&mut self, actor: usize) {
+        if self.mo(actor).target.is_none() {
+            return;
+        }
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_SHOTGN);
+        self.a_face_target(actor);
+        let bangle = self.mo(actor).angle;
+        let slope = self.aim_line_attack(actor, bangle, MISSILERANGE);
+        self.monster_bullet(actor, bangle, slope);
+    }
+
+    /// `A_CPosRefire` / `A_SpidRefire`: keep firing unless the target got
+    /// out of sight.
+    fn refire(&mut self, actor: usize, chance: i32) {
+        self.a_face_target(actor);
+        if self.rnd.p_random() < chance {
+            return;
+        }
+        let lost = match self.mo(actor).target {
+            None => true,
+            Some(t) => self.mo(t).health <= 0 || !self.check_sight(actor, t),
+        };
+        if lost {
+            let s = self.mobjinfo[self.mo(actor).type_ as usize].seestate;
+            self.set_mobj_state(actor, s);
+        }
     }
 
     /// `A_CPosRefire`.
-    pub(crate) fn a_cpos_refire(&mut self, _actor: usize) {
-        self.missing("A_CPosRefire");
+    pub(crate) fn a_cpos_refire(&mut self, actor: usize) {
+        self.refire(actor, 40);
     }
 
     /// `A_SpidRefire`.
-    pub(crate) fn a_spid_refire(&mut self, _actor: usize) {
-        self.missing("A_SpidRefire");
+    pub(crate) fn a_spid_refire(&mut self, actor: usize) {
+        self.refire(actor, 10);
+    }
+
+    /// Faces the target and launches a missile of `type_` at it.
+    fn face_and_shoot(&mut self, actor: usize, type_: i32) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        self.a_face_target(actor);
+        self.spawn_missile(actor, t, type_);
     }
 
     /// `A_BspiAttack`.
-    pub(crate) fn a_bspi_attack(&mut self, _actor: usize) {
-        self.missing("A_BspiAttack");
+    pub(crate) fn a_bspi_attack(&mut self, actor: usize) {
+        self.face_and_shoot(actor, info::MT_ARACHPLAZ);
     }
 
     /// `A_TroopAttack`.
-    pub(crate) fn a_troop_attack(&mut self, _actor: usize) {
-        self.missing("A_TroopAttack");
+    pub(crate) fn a_troop_attack(&mut self, actor: usize) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        self.a_face_target(actor);
+        if self.check_melee_range(actor) {
+            self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_CLAW);
+            let damage = (self.rnd.p_random() % 8 + 1) * 3;
+            self.damage_mobj(t, Some(actor), Some(actor), damage);
+            return;
+        }
+        // launch a missile
+        self.spawn_missile(actor, t, info::MT_TROOPSHOT);
     }
 
     /// `A_SargAttack`.
-    pub(crate) fn a_sarg_attack(&mut self, _actor: usize) {
-        self.missing("A_SargAttack");
+    pub(crate) fn a_sarg_attack(&mut self, actor: usize) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        self.a_face_target(actor);
+        if self.check_melee_range(actor) {
+            let damage = ((self.rnd.p_random() % 10) + 1) * 4;
+            self.damage_mobj(t, Some(actor), Some(actor), damage);
+        }
     }
 
     /// `A_HeadAttack`.
-    pub(crate) fn a_head_attack(&mut self, _actor: usize) {
-        self.missing("A_HeadAttack");
+    pub(crate) fn a_head_attack(&mut self, actor: usize) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        self.a_face_target(actor);
+        if self.check_melee_range(actor) {
+            let damage = (self.rnd.p_random() % 6 + 1) * 10;
+            self.damage_mobj(t, Some(actor), Some(actor), damage);
+            return;
+        }
+        // launch a missile
+        self.spawn_missile(actor, t, info::MT_HEADSHOT);
     }
 
     /// `A_CyberAttack`.
-    pub(crate) fn a_cyber_attack(&mut self, _actor: usize) {
-        self.missing("A_CyberAttack");
+    pub(crate) fn a_cyber_attack(&mut self, actor: usize) {
+        self.face_and_shoot(actor, info::MT_ROCKET);
     }
 
     /// `A_BruisAttack`.
-    pub(crate) fn a_bruis_attack(&mut self, _actor: usize) {
-        self.missing("A_BruisAttack");
+    pub(crate) fn a_bruis_attack(&mut self, actor: usize) {
+        let Some(t) = self.mo(actor).target else {
+            return;
+        };
+        if self.check_melee_range(actor) {
+            self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_CLAW);
+            let damage = (self.rnd.p_random() % 8 + 1) * 10;
+            self.damage_mobj(t, Some(actor), Some(actor), damage);
+            return;
+        }
+        // launch a missile
+        self.spawn_missile(actor, t, info::MT_BRUISERSHOT);
     }
 
-    /// `A_SkullAttack`.
-    pub(crate) fn a_skull_attack(&mut self, _actor: usize) {
-        self.missing("A_SkullAttack");
+    /// `A_SkullAttack`: fly at the player like a missile.
+    pub(crate) fn a_skull_attack(&mut self, actor: usize) {
+        const SKULLSPEED: Fixed = 20 * FRACUNIT;
+        let Some(dest) = self.mo(actor).target else {
+            return;
+        };
+        self.mo_mut(actor).flags |= info::MF_SKULLFLY;
+        let snd = self.mobjinfo[self.mo(actor).type_ as usize].attacksound;
+        self.start_sound(SoundOrigin::Mobj(actor), snd);
+        self.a_face_target(actor);
+        let an = (self.mo(actor).angle >> ANGLETOFINESHIFT) as usize;
+        let (dx, dy, dz, dh) = {
+            let d = self.mo(dest);
+            (d.x, d.y, d.z, d.height)
+        };
+        let m = self.mo_mut(actor);
+        m.momx = fixed_mul(SKULLSPEED, finecosine(an));
+        m.momy = fixed_mul(SKULLSPEED, finesine(an));
+        let mut dist = aprox_distance(dx.wrapping_sub(m.x), dy.wrapping_sub(m.y));
+        dist /= SKULLSPEED;
+        if dist < 1 {
+            dist = 1;
+        }
+        m.momz = dz.wrapping_add(dh >> 1).wrapping_sub(m.z) / dist;
     }
 
     /// `A_Hoof`.
-    pub(crate) fn a_hoof(&mut self, _actor: usize) {
-        self.missing("A_Hoof");
+    pub(crate) fn a_hoof(&mut self, actor: usize) {
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_HOOF);
+        self.a_chase(actor);
     }
 
     /// `A_Metal`.
-    pub(crate) fn a_metal(&mut self, _actor: usize) {
-        self.missing("A_Metal");
+    pub(crate) fn a_metal(&mut self, actor: usize) {
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_METAL);
+        self.a_chase(actor);
     }
 
     /// `A_BabyMetal`.
-    pub(crate) fn a_baby_metal(&mut self, _actor: usize) {
-        self.missing("A_BabyMetal");
+    pub(crate) fn a_baby_metal(&mut self, actor: usize) {
+        self.start_sound(SoundOrigin::Mobj(actor), sounds::SFX_BSPWLK);
+        self.a_chase(actor);
     }
 
-    /// `A_KeenDie`.
-    pub(crate) fn a_keen_die(&mut self, _actor: usize) {
-        self.missing("A_KeenDie");
+    /// `A_KeenDie`: DOOM II special, map 32. Uses special tag 666.
+    pub(crate) fn a_keen_die(&mut self, mo: usize) {
+        // A_Fall
+        self.mo_mut(mo).flags &= !info::MF_SOLID;
+        // scan the remaining thinkers to see if all Keens are dead
+        let ty = self.mo(mo).type_;
+        for (id, t) in self.thinkers.iter().enumerate() {
+            if t.freed || t.removed {
+                continue;
+            }
+            if let ThinkerKind::Mobj(m2) = &t.kind {
+                if id != mo && m2.type_ == ty && m2.health > 0 {
+                    return; // other Keen not dead
+                }
+            }
+        }
+        self.ev_do_door(666, VLD_OPEN);
     }
 }
+
+/// `dirtype_t`.
+const DI_EAST: i32 = 0;
+const DI_NORTHEAST: i32 = 1;
+const DI_NORTH: i32 = 2;
+const DI_NORTHWEST: i32 = 3;
+const DI_WEST: i32 = 4;
+const DI_SOUTHWEST: i32 = 5;
+const DI_SOUTH: i32 = 6;
+const DI_SOUTHEAST: i32 = 7;
+const DI_NODIR: i32 = 8;
+
