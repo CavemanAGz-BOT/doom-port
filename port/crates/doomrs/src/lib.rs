@@ -28,6 +28,7 @@ pub mod plats;
 pub mod pspr;
 pub mod random;
 pub mod rdata;
+pub mod render;
 pub mod sight;
 pub mod sound;
 pub mod sounds;
