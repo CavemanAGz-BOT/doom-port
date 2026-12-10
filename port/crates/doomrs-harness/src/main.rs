@@ -22,12 +22,6 @@ use doomrs as _;
 
 use script::MODES;
 
-/// Whether the port plays this `game` script: exits (`call` lines), the
-/// intermissions and finales they lead to come later.
-fn game_ported(sc: &script::Script) -> bool {
-    sc.calls.is_empty()
-}
-
 fn main() -> ExitCode {
     let mut args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let mut full: Option<Vec<u8>> = None;
@@ -57,11 +51,6 @@ fn main() -> ExitCode {
     let mode = MODES[sc.mode];
     if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" && mode != "view" && mode != "sim" && mode != "game" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
-        return ExitCode::from(3);
-    }
-    if mode == "game" && !game_ported(&sc) {
-        // Exits, intermissions and finales come later.
-        eprintln!("doomrs-harness: game mode with exits is not implemented yet");
         return ExitCode::from(3);
     }
     let outpath = path(&args[3]);

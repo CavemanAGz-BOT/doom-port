@@ -12,7 +12,8 @@ use crate::bsp::{render_player_view, ViewSize};
 use crate::automap::{Automap, AM_MSGEXITED};
 use crate::cheats::Cheats;
 use crate::display::{Melt, Video};
-use crate::finish::{self, Finale, Intermission, Next};
+use crate::finale::Finale;
+use crate::finish::{self, Intermission, Next};
 use crate::game::Game;
 use crate::input::{Event, Input, BTS_PAUSE, BTS_SAVEGAME, EV_KEYDOWN, KEY_F12};
 use crate::menu::{Menu, GA_LOADGAME, GA_SAVEGAME, QUIT};
@@ -441,9 +442,8 @@ impl MainLoop {
                 return Ok(true); // automap ate it
             }
         }
-        if self.gamestate == GS_FINALE && ev.kind == EV_KEYDOWN {
-            g.world.missing("F_Responder");
-            return Ok(true);
+        if self.gamestate == GS_FINALE && self.fin.responder(g, ev.kind == EV_KEYDOWN, ev.data1) {
+            return Ok(true); // finale ate the event
         }
         Ok(self.input.game_key(ev))
     }
@@ -563,7 +563,13 @@ impl MainLoop {
                 GA_LOADLEVEL => self.do_load_level(g)?,
                 GA_COMPLETED => {
                     // G_DoCompleted
-                    if let Some(wm) = finish::do_completed(g) {
+                    if self.automap.automapactive {
+                        self.automap.stop();
+                        self.am_stopped(g)?;
+                    }
+                    g.world.automapactive = false;
+                    self.viewactive = false;
+                    if let Some(wm) = finish::do_completed(g, self.wi.next_map()) {
                         self.gamestate = GS_INTERMISSION;
                         self.wi.start(g, wm);
                     }
@@ -579,6 +585,7 @@ impl MainLoop {
                     g.world.gamemap = self.wi.next_map() + 1;
                     self.do_load_level(g)?;
                     g.world.gameaction = GA_NOTHING;
+                    self.viewactive = true;
                 }
                 other => {
                     g.world.missing(&format!("gameaction {other}"));
@@ -764,6 +771,9 @@ impl MainLoop {
     /// `F_StartFinale`.
     fn start_finale(&mut self, g: &mut Game) -> Result<(), WadError> {
         self.gamestate = GS_FINALE;
+        self.viewactive = false;
+        self.automap.automapactive = false;
+        g.world.automapactive = false;
         self.fin.start(g)
     }
 
@@ -874,8 +884,8 @@ impl MainLoop {
                     v.fullscreen = fullscreen;
                 }
             }
-            GS_INTERMISSION => g.world.missing("WI_Drawer"),
-            GS_FINALE => g.world.missing("F_Drawer"),
+            GS_INTERMISSION => self.wi.drawer(g, &mut v.r.screen)?,
+            GS_FINALE => self.fin.drawer(g, &mut v.r.screen)?,
             _ => v.draw_page(g, self.pagename)?,
         }
         if g.world.unimplemented.is_some() {

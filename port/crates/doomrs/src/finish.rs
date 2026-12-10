@@ -1,10 +1,9 @@
 //! Finishing a level, as far as the simulation, the sounds and the clock
 //! see it: `G_DoCompleted`, `G_WorldDone`, `G_PlayerFinishLevel`
 //! (g_game.c), the intermission's ticker (wi_stuff.c `WI_Start`,
-//! `WI_Ticker`, the stats count, the animated backgrounds' random numbers)
-//! and the finale's ticker (f_finale.c `F_StartFinale`, `F_Ticker`).
-//! Drawing is not ported: none of it changes the game state, except the
-//! bunny scroll's sounds (E3 end), which are reported as not ported.
+//! `WI_Ticker`, the stats count, the animated backgrounds' random
+//! numbers). The intermission's drawing is in wi.rs, the finale in
+//! finale.rs.
 
 use crate::game::Game;
 use crate::sounds;
@@ -28,11 +27,6 @@ const CPARS: [i32; 32] = [
     240, 150, 180, 150, 150, 300, 330, 420, 300, 180, // 21-30
     120, 30, // 31-32
 ];
-
-/// `strlen` of the finale texts E1TEXT..E4TEXT (d_englsh.h).
-const E_TEXT_LEN: [usize; 4] = [440, 466, 492, 503];
-const TEXTSPEED: usize = 3;
-const TEXTWAIT: usize = 250;
 
 /// `wbplayerstruct_t` for the console player.
 #[derive(Clone, Copy, Debug, Default)]
@@ -58,20 +52,20 @@ pub struct WbStart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AnimType {
+pub(crate) enum AnimType {
     Always,
     Level,
 }
 
 /// `anim_t` (the fields the ticker uses).
 #[derive(Clone, Copy, Debug)]
-struct Anim {
-    type_: AnimType,
-    period: i32,
-    nanims: i32,
-    data1: i32,
-    nexttic: i32,
-    ctr: i32,
+pub(crate) struct Anim {
+    pub(crate) type_: AnimType,
+    pub(crate) period: i32,
+    pub(crate) nanims: i32,
+    pub(crate) data1: i32,
+    pub(crate) nexttic: i32,
+    pub(crate) ctr: i32,
 }
 
 const fn anim(type_: AnimType, period: i32, nanims: i32, data1: i32) -> Anim {
@@ -104,7 +98,7 @@ fn anims_for(epsd: i32) -> Vec<Anim> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WiState {
+pub(crate) enum WiState {
     NoState,
     StatCount,
     ShowNextLoc,
@@ -113,21 +107,23 @@ enum WiState {
 /// The intermission's state (wi_stuff.c statics).
 #[derive(Clone, Debug)]
 pub struct Intermission {
-    wbs: WbStart,
-    state: WiState,
+    pub(crate) wbs: WbStart,
+    pub(crate) state: WiState,
     acceleratestage: bool,
     cnt: i32,
     bcnt: i32,
     sp_state: i32,
-    cnt_kills: i32,
-    cnt_items: i32,
-    cnt_secret: i32,
-    cnt_time: i32,
-    cnt_par: i32,
+    pub(crate) cnt_kills: i32,
+    pub(crate) cnt_items: i32,
+    pub(crate) cnt_secret: i32,
+    pub(crate) cnt_time: i32,
+    pub(crate) cnt_par: i32,
     cnt_pause: i32,
     /// The static `anims[]` of every episode (they keep their counters
     /// from one intermission to the next).
-    anims: [Vec<Anim>; 3],
+    pub(crate) anims: [Vec<Anim>; 3],
+    /// `snl_pointeron`.
+    pub(crate) snl_pointeron: bool,
 }
 
 impl Default for Intermission {
@@ -146,27 +142,8 @@ impl Default for Intermission {
             cnt_par: 0,
             cnt_pause: 0,
             anims: [anims_for(0), anims_for(1), anims_for(2)],
+            snl_pointeron: false,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FinaleStage {
-    Text,
-    ArtScreen,
-}
-
-/// The finale's state (f_finale.c statics).
-#[derive(Clone, Debug)]
-pub struct Finale {
-    stage: FinaleStage,
-    count: i32,
-    textlen: usize,
-}
-
-impl Default for Finale {
-    fn default() -> Self {
-        Finale { stage: FinaleStage::Text, count: 0, textlen: 0 }
     }
 }
 
@@ -198,7 +175,10 @@ fn player_finish_level(g: &mut Game, pn: usize) {
 
 /// `G_DoCompleted`: returns the intermission's start data, or `None` when
 /// the game goes to the victory finale (`gameaction = ga_victory`).
-pub fn do_completed(g: &mut Game) -> Option<WbStart> {
+/// `wminfo` is a global: `prev_next` is the `next` it kept from the last
+/// intermission (a Doom II secret exit from a map other than 15 and 31
+/// leaves it as it was).
+pub fn do_completed(g: &mut Game, prev_next: i32) -> Option<WbStart> {
     g.world.gameaction = GA_NOTHING;
     for i in 0..MAXPLAYERS {
         if g.world.playeringame[i] {
@@ -226,6 +206,7 @@ pub fn do_completed(g: &mut Game) -> Option<WbStart> {
         didsecret: w.players[cp].didsecret != 0,
         epsd: w.gameepisode - 1,
         last: w.gamemap - 1,
+        next: prev_next,
         ..WbStart::default()
     };
     // wminfo.next is 0 biased, unlike gamemap
@@ -532,6 +513,8 @@ impl Intermission {
                 self.cnt -= 1;
                 if self.cnt == 0 || self.acceleratestage {
                     self.init_no_state();
+                } else {
+                    self.snl_pointeron = (self.cnt & 31) < 20;
                 }
             }
             WiState::NoState => {
@@ -548,62 +531,5 @@ impl Intermission {
 
     pub fn next_map(&self) -> i32 {
         self.wbs.next
-    }
-}
-
-impl Finale {
-    /// `F_StartFinale`.
-    pub fn start(&mut self, g: &mut Game) -> Result<(), crate::wad::WadError> {
-        g.world.gameaction = GA_NOTHING;
-        if g.world.gamemode == GameMode::Commercial {
-            g.change_music(sounds::MUS_READ_M, true)?;
-        } else {
-            g.change_music(sounds::MUS_VICTOR, true)?;
-        }
-        // Find the right screen and set the text and background
-        self.textlen = 0;
-        if g.world.gamemode != GameMode::Commercial && g.world.gamemap == 8 {
-            if let Some(&l) = E_TEXT_LEN.get((g.world.gameepisode - 1) as usize) {
-                self.textlen = l;
-            }
-        }
-        self.stage = FinaleStage::Text;
-        self.count = 0;
-        Ok(())
-    }
-
-    /// `F_Ticker`.
-    pub fn ticker(&mut self, g: &mut Game) -> Result<Next, crate::wad::WadError> {
-        let w = &mut g.world;
-        let mut next = Next::Stay;
-        // check for skipping
-        if w.gamemode == GameMode::Commercial && self.count > 50 {
-            // go on to the next level
-            if (0..MAXPLAYERS).any(|i| w.players[i].cmd.buttons != 0) {
-                if w.gamemap == 30 {
-                    w.missing("F_StartCast");
-                    return Ok(Next::Stay);
-                }
-                w.gameaction = GA_WORLDDONE;
-            }
-        }
-        // advance animation
-        self.count += 1;
-        if w.gamemode == GameMode::Commercial {
-            return Ok(next);
-        }
-        if self.stage == FinaleStage::Text && self.count as usize > self.textlen * TEXTSPEED + TEXTWAIT {
-            self.count = 0;
-            self.stage = FinaleStage::ArtScreen;
-            next = Next::ForceWipe; // force a wipe
-            if w.gameepisode == 3 {
-                // S_StartMusic (mus_bunny)
-                g.change_music(sounds::MUS_BUNNY, false)?;
-            }
-        }
-        if self.stage == FinaleStage::ArtScreen && g.world.gameepisode == 3 && self.count >= 1130 {
-            g.world.missing("F_BunnyScroll sounds");
-        }
-        Ok(next)
     }
 }
