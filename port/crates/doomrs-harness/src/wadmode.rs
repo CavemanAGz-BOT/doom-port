@@ -12,6 +12,8 @@ use crate::script::{strtol0, Scan, Script};
 pub enum Stop {
     Die(&'static str),
     Error(WadError),
+    /// `I_Quit`: the run ends with `END quit`.
+    Quit,
 }
 
 impl From<WadError> for Stop {

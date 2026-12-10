@@ -288,6 +288,16 @@ impl Hud {
         self.headsupactive = true;
     }
 
+    /// `hu_font`.
+    pub fn font(&self) -> &[Patch] {
+        &self.font
+    }
+
+    /// `message_dontfuckwithme = true` (M_ChangeMessages).
+    pub fn set_dontfuckwithme(&mut self) {
+        self.message_dontfuckwithme = true;
+    }
+
     /// `HU_Ticker`: takes the console player's message.
     pub fn ticker(&mut self, w: &mut World) {
         // tick down message counter if message is up

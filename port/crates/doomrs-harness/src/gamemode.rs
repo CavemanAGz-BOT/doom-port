@@ -93,11 +93,14 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         Err(e) => return Err((Stop::Error(e), 0, 0)),
     };
     let mut ml = MainLoop::new();
+    // M_Init
+    ml.init_menu(&g);
     match Video::new(&mut g) {
         Ok(v) => ml.video = Some(Box::new(v)),
         Err(e) => return Err((Stop::Error(e), 0, 0)),
     }
     let started = if g.opts.autostart {
+        ml.init_new_flags(&mut g);
         let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
         g.init_new(skill, episode, map)
     } else {
@@ -113,6 +116,9 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         let e = e.unwrap_or_else(|| {
             WadError(format!("not ported yet: {}", g.world.unimplemented.clone().unwrap_or_default()))
         });
+        if MainLoop::is_quit(&e) {
+            return (Stop::Quit, ml.framecount, k);
+        }
         (Stop::Error(e), ml.framecount, k)
     };
     hooks.keys_until(0);

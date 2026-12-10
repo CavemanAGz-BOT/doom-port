@@ -22,6 +22,12 @@ use doomrs as _;
 
 use script::MODES;
 
+/// Whether the port plays this `game` script: exits (`call` lines), the
+/// intermissions and finales they lead to come later.
+fn game_ported(sc: &script::Script) -> bool {
+    sc.calls.is_empty()
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let mut full: Option<Vec<u8>> = None;
@@ -53,10 +59,9 @@ fn main() -> ExitCode {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
         return ExitCode::from(3);
     }
-    // The menus (Escape and the F keys) and level exits come later.
-    let menu_key = |k: i32| k == 27 || (0x80 + 0x3b..=0x80 + 0x57).contains(&k);
-    if mode == "game" && (sc.keys.iter().any(|k| menu_key(k.key)) || !sc.calls.is_empty()) {
-        eprintln!("doomrs-harness: game mode with the menus or level exits is not implemented yet");
+    if mode == "game" && !game_ported(&sc) {
+        // Exits, intermissions and finales come later.
+        eprintln!("doomrs-harness: game mode with exits is not implemented yet");
         return ExitCode::from(3);
     }
     let outpath = path(&args[3]);
@@ -108,6 +113,7 @@ fn main() -> ExitCode {
             eprintln!("doomrs-harness: {msg}");
             ("error", 2)
         }
+        Err(wadmode::Stop::Quit) => ("quit", 0),
         Err(wadmode::Stop::Error(e)) => {
             eprintln!("{e}");
             ("error", 1)

@@ -14,7 +14,8 @@ use crate::cheats::Cheats;
 use crate::display::{Melt, Video};
 use crate::finish::{self, Finale, Intermission, Next};
 use crate::game::Game;
-use crate::input::{Event, Input, BTS_PAUSE, EV_KEYDOWN, KEY_EQUALS, KEY_ESCAPE, KEY_F1, KEY_F12, KEY_MINUS};
+use crate::input::{Event, Input, BTS_PAUSE, BTS_SAVEGAME, EV_KEYDOWN, KEY_F12};
+use crate::menu::{Menu, GA_LOADGAME, GA_SAVEGAME, QUIT};
 use crate::sounds;
 use crate::wad::WadError;
 use crate::world::{
@@ -96,6 +97,21 @@ pub struct MainLoop {
     /// am_map.c's state and `viewactive`.
     pub automap: Automap,
     pub viewactive: bool,
+    /// The menus.
+    pub menu: Menu,
+    /// `usergame`: ok to save / end game.
+    pub usergame: bool,
+    /// `savename` (G_LoadGame), `savegameslot` and `savedescription`
+    /// (G_SaveGame).
+    pub(crate) savename: String,
+    pub(crate) savegameslot: i32,
+    pub(crate) savedescription: Vec<u8>,
+    /// `d_skill`, `d_episode`, `d_map` of `G_DeferedInitNew`.
+    pub(crate) d_skill: i32,
+    pub(crate) d_episode: i32,
+    pub(crate) d_map: i32,
+    /// `I_Quit` was called: the run ends.
+    pub quit: bool,
 }
 
 impl Default for MainLoop {
@@ -134,7 +150,23 @@ impl MainLoop {
             paused: false,
             automap: Automap::default(),
             viewactive: true,
+            menu: Menu::new(GameMode::Indetermined, GameVersion::Doom19),
+            usergame: false,
+            savename: String::new(),
+            savegameslot: 0,
+            savedescription: Vec::new(),
+            d_skill: 0,
+            d_episode: 0,
+            d_map: 0,
+            quit: false,
         }
+    }
+
+    /// `M_Init` for the game's mode and version.
+    pub fn init_menu(&mut self, g: &Game) {
+        self.menu = Menu::new(g.world.gamemode, g.world.gameversion);
+        // M_MakeDirectory(savegamedir)
+        let _ = std::fs::create_dir_all("./.savegame");
     }
 
     /// `D_StartTitle`.
@@ -149,6 +181,8 @@ impl MainLoop {
         let cp = g.world.consoleplayer;
         g.world.players[cp].playerstate = PST_LIVE; // not reborn
         self.advancedemo = false;
+        self.usergame = false; // no save / end game here
+        self.paused = false;
         g.world.gameaction = GA_NOTHING;
         let commercial = g.world.gamemode == GameMode::Commercial;
         self.demosequence = if matches!(g.world.gameversion, GameVersion::Ultimate | GameVersion::Final) {
@@ -223,11 +257,28 @@ impl MainLoop {
             return Ok(());
         }
         // G_InitNew, its G_DoLoadLevel as the main loop does it.
-        self.demoplayback = false;
+        self.init_new_flags(g);
         g.init_new_settings(skill, episode, map)?;
         self.do_load_level(g)?;
+        self.usergame = false;
         self.demoplayback = true;
         Ok(())
+    }
+
+    /// What `G_InitNew` does to the loop's flags (before its level load):
+    /// unpause, close the automap (without `AM_Stop`), view active, a user
+    /// game, no demo playing.
+    pub fn init_new_flags(&mut self, g: &mut Game) {
+        if self.paused {
+            self.paused = false;
+            g.resume_sound();
+        }
+        self.paused = false;
+        self.automap.automapactive = false;
+        g.world.automapactive = false;
+        self.viewactive = true;
+        self.usergame = true;
+        self.demoplayback = false;
     }
 
     /// `G_ReadDemoTiccmd`.
@@ -301,7 +352,11 @@ impl MainLoop {
         // I_StartTic
         self.input.get_event(|| hooks.get_key());
         self.process_events(g);
-        // (M_Ticker only animates the menu.)
+        if self.quit {
+            return false;
+        }
+        // RunMenu: M_Ticker
+        self.menu.ticker();
         let gameticdiv = self.gametic;
         // (new_sync is false)
         if self.maketic - gameticdiv >= 5 {
@@ -341,39 +396,21 @@ impl MainLoop {
             if g.world.unimplemented.is_some() {
                 return;
             }
-            if self.m_responder(g, &ev) {
-                continue; // menu ate the event
+            match self.m_responder(g, &ev) {
+                Ok(true) => continue, // menu ate the event
+                Ok(false) => {}
+                Err(e) => {
+                    // I_Quit, or a failure
+                    if !self.quit {
+                        g.world.missing(&e.0);
+                    }
+                    return;
+                }
             }
             if let Err(e) = self.g_responder(g, &ev) {
                 g.world.missing(&e.0);
             }
         }
-    }
-
-    /// `M_Responder` while the menu is closed.
-    fn m_responder(&mut self, g: &mut Game, ev: &Event) -> bool {
-        if ev.kind != EV_KEYDOWN {
-            return false;
-        }
-        let key = ev.data1;
-        if key == KEY_MINUS || key == KEY_EQUALS {
-            // Screen size down / up
-            if self.automap.automapactive {
-                return false;
-            }
-            let Some(v) = self.video.as_deref_mut() else {
-                g.world.missing("M_SizeDisplay without a screen");
-                return true;
-            };
-            v.size_display(key == KEY_EQUALS);
-            g.world.start_sound(crate::world::SoundOrigin::None, sounds::SFX_STNMOV);
-            return true;
-        }
-        if (KEY_F1..=KEY_F12 - 1).contains(&key) || key == KEY_ESCAPE {
-            g.world.missing("the menus (M_Responder)");
-            return true;
-        }
-        false
     }
 
     /// `G_Responder`.
@@ -386,7 +423,7 @@ impl MainLoop {
         // any other key pops up menu if in demos
         if g.world.gameaction == GA_NOTHING && (self.demoplayback || self.gamestate == GS_DEMOSCREEN) {
             if ev.kind == EV_KEYDOWN {
-                g.world.missing("the menus (M_StartControlPanel)");
+                self.menu.start_control_panel();
                 return Ok(true);
             }
             return Ok(false);
@@ -439,6 +476,14 @@ impl MainLoop {
         Ok(())
     }
 
+    /// `I_Quit` ends the run at once.
+    fn check_quit(&self) -> Result<(), WadError> {
+        if self.quit {
+            return Err(WadError(QUIT.into()));
+        }
+        Ok(())
+    }
+
     /// `TryRunTics`.
     pub fn try_run_tics(&mut self, g: &mut Game, hooks: &mut dyn Hooks) -> Result<(), WadError> {
         // get real tics
@@ -446,6 +491,7 @@ impl MainLoop {
         let realtics = entertic - self.oldentertics;
         self.oldentertics = entertic;
         self.net_update(g, hooks);
+        self.check_quit()?;
         let mut lowtic = self.maketic;
         let availabletics = lowtic - self.gametic;
         // decide how many tics to run (the old sync code)
@@ -462,6 +508,7 @@ impl MainLoop {
         // wait for new tics if needed
         while lowtic < self.gametic + counts {
             self.net_update(g, hooks);
+            self.check_quit()?;
             lowtic = self.maketic;
             if lowtic < self.gametic {
                 return Err(WadError("TryRunTics: lowtic < gametic".into()));
@@ -493,6 +540,7 @@ impl MainLoop {
                 c.buttons = 0;
             }
             self.net_update(g, hooks); // check for new console commands
+            self.check_quit()?;
             if g.world.unimplemented.is_some() {
                 return Ok(());
             }
@@ -522,6 +570,9 @@ impl MainLoop {
                 }
                 GA_VICTORY => self.start_finale(g)?,
                 GA_PLAYDEMO => self.do_play_demo(g)?,
+                crate::world::GA_NEWGAME => self.do_new_game(g)?,
+                GA_LOADGAME => self.do_load_game(g)?,
+                GA_SAVEGAME => self.do_save_game(g)?,
                 GA_WORLDDONE => {
                     // G_DoWorldDone
                     self.gamestate = GS_LEVEL;
@@ -574,13 +625,22 @@ impl MainLoop {
                 } else {
                     g.resume_sound();
                 }
-            } else if b & 3 != 0 {
-                g.world.missing("special buttons (savegame)");
+            } else if b & 3 == BTS_SAVEGAME {
+                if self.savedescription.is_empty() {
+                    self.savedescription = b"NET GAME".to_vec();
+                }
+                self.savegameslot = i32::from((b & 0x1c) >> 2);
+                g.world.gameaction = GA_SAVEGAME;
             }
         }
         if self.gamestate == GS_LEVEL {
-            // P_Ticker (run the tic unless paused)
-            if !self.paused {
+            // P_Ticker
+            // (paused; or the menu is up and at least one tic has run)
+            let menupause = !g.world.netgame
+                && self.menu.active
+                && !self.demoplayback
+                && g.world.players[cp].viewz != 1;
+            if !self.paused && !menupause {
                 g.world.ticker();
             }
             // P_KillMobj's AM_Stop: don't die in auto map
@@ -620,6 +680,87 @@ impl MainLoop {
         Ok(())
     }
 
+    /// `G_DoNewGame`.
+    fn do_new_game(&mut self, g: &mut Game) -> Result<(), WadError> {
+        self.demoplayback = false;
+        g.world.netgame = false;
+        g.world.deathmatch = 0;
+        for i in 1..MAXPLAYERS {
+            g.world.playeringame[i] = false;
+        }
+        g.opts.respawnparm = false;
+        g.opts.fastparm = false;
+        g.opts.nomonsters = false;
+        g.world.nomonsters = false;
+        g.world.consoleplayer = 0;
+        // G_InitNew
+        self.init_new_flags(g);
+        g.init_new_settings(self.d_skill, self.d_episode, self.d_map)?;
+        self.do_load_level(g)?;
+        g.world.gameaction = GA_NOTHING;
+        Ok(())
+    }
+
+    /// `G_DoLoadGame`.
+    fn do_load_game(&mut self, g: &mut Game) -> Result<(), WadError> {
+        g.world.gameaction = GA_NOTHING;
+        let Ok(data) = std::fs::read(&self.savename) else {
+            return Ok(());
+        };
+        let Some((h, pos)) = crate::savegame::read_header(&data) else {
+            return Ok(());
+        };
+        g.world.gameskill = h.skill;
+        g.world.gameepisode = h.episode;
+        g.world.gamemap = h.map;
+        g.world.playeringame = h.playeringame;
+        let savedleveltime = h.leveltime;
+        // load a base level
+        self.init_new_flags(g);
+        g.init_new_settings(h.skill, h.episode, h.map)?;
+        self.do_load_level(g)?;
+        g.world.leveltime = savedleveltime;
+        // dearchive all the modifications
+        crate::savegame::unarchive(g, &data, pos)?;
+        if let Some(v) = self.video.as_deref_mut() {
+            if v.setsizeneeded {
+                v.execute_set_view_size();
+            }
+            // draw the pattern into the back screen
+            v.fill_back_screen(g)?;
+        }
+        Ok(())
+    }
+
+    /// `G_DoSaveGame`.
+    fn do_save_game(&mut self, g: &mut Game) -> Result<(), WadError> {
+        let data = crate::savegame::archive(g, &self.savedescription);
+        if data.len() > crate::savegame::SAVEGAMESIZE {
+            return Err(WadError("Savegame buffer overrun".into()));
+        }
+        let temp = crate::menu::temp_save_game_file();
+        let file = crate::menu::save_game_file(self.savegameslot as usize);
+        if std::fs::write(&temp, &data).is_err() {
+            return Err(WadError(format!("Failed to open either '{temp}' or 'recovery.dsg' to write savegame.")));
+        }
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::rename(&temp, &file);
+        g.world.gameaction = GA_NOTHING;
+        self.savedescription.clear();
+        let cp = g.world.consoleplayer;
+        g.world.players[cp].message = Some("game saved.".into());
+        // draw the pattern into the back screen
+        if let Some(v) = self.video.as_deref_mut() {
+            v.fill_back_screen(g)?;
+        }
+        Ok(())
+    }
+
+    /// Whether an error is `I_Quit`.
+    pub fn is_quit(e: &WadError) -> bool {
+        e.0 == QUIT
+    }
+
     /// `F_StartFinale`.
     fn start_finale(&mut self, g: &mut Game) -> Result<(), WadError> {
         self.gamestate = GS_FINALE;
@@ -636,6 +777,7 @@ impl MainLoop {
         g.world.gameaction = GA_NOTHING;
         self.input.gamekeydown = [false; 256];
         self.input.sendpause = false;
+        self.input.sendsave = false;
         self.paused = false;
         Ok(())
     }
@@ -720,7 +862,10 @@ impl MainLoop {
                     if self.automap.automapactive {
                         self.automap.drawer(&mut v.r.screen, &g.world)?;
                     }
-                    let redrawsbar = wipe || (viewheight != 200 && v.fullscreen);
+                    let mut redrawsbar = wipe || (viewheight != 200 && v.fullscreen);
+                    if v.inhelpscreensstate && !self.menu.inhelpscreens {
+                        redrawsbar = true; // just put away the help screen
+                    }
                     let fullscreen = viewheight == 200;
                     let (st, screen) = (&mut v.st, &mut v.r.screen);
                     if let Some(p) = st.drawer(screen, &g.world, fullscreen, redrawsbar, self.automap.automapactive)? {
@@ -754,8 +899,7 @@ impl MainLoop {
         }
         // see if the border needs to be updated to the screen
         if self.gamestate == GS_LEVEL && !self.automap.automapactive && v.geom.scaledviewwidth != 320 {
-            // (the menu is never active)
-            if !v.viewactivestate {
+            if self.menu.active || v.menuactivestate || !v.viewactivestate {
                 v.borderdrawcount = 3;
             }
             if v.borderdrawcount != 0 {
@@ -763,7 +907,9 @@ impl MainLoop {
                 v.borderdrawcount -= 1;
             }
         }
+        v.menuactivestate = self.menu.active;
         v.viewactivestate = self.viewactive;
+        v.inhelpscreensstate = self.menu.inhelpscreens;
         v.oldgamestate = self.gamestate;
         self.wipegamestate = self.gamestate;
         // draw pause pic
@@ -773,7 +919,10 @@ impl MainLoop {
             let p = crate::stbar::Patch::load(&mut g.wad, b"M_PAUSE")?;
             p.draw(&mut v.r.screen, x, y)?;
         }
-        // (the menu is not active: M_Drawer draws nothing)
+        // menus go directly to the screen
+        let font = v.hu.font().to_vec();
+        let mview = (v.hu.show_messages, v.screenblocks, v.detail);
+        self.m_drawer(g, &mut v.r.screen, &font, mview.0, mview.1, mview.2)?; // menu is drawn even on top of everything
         let Some(start) = wipe_start else {
             // normal update
             hooks.frame(self.framecount, &v.r.screen, &v.pal);
@@ -783,12 +932,27 @@ impl MainLoop {
         // wipe update: wipe_EndScreen, then the start screen comes back
         let mut melt = Melt::with_screens(&start, &v.r.screen);
         v.r.screen.copy_from_slice(&start);
-        let pal = v.pal;
-        self.wipe_loop(g, &mut melt, Some(&mut v.r.screen), |n, s| {
-            if let Some(s) = s {
-                hooks.frame(n, s, &pal);
+        let mut wipestart = self.get_time(g) - 1;
+        loop {
+            let mut nowtime;
+            let mut tics;
+            loop {
+                nowtime = self.get_time(g);
+                tics = nowtime - wipestart;
+                Self::sleep(g, 1);
+                if tics > 0 {
+                    break;
+                }
             }
-        });
+            wipestart = nowtime;
+            let done = melt.screen_wipe(&mut g.world.rnd, Some(&mut v.r.screen), 320, 200, tics);
+            self.m_drawer(g, &mut v.r.screen, &font, mview.0, mview.1, mview.2)?; // menu is drawn even on top of wipes
+            hooks.frame(self.framecount, &v.r.screen, &v.pal);
+            self.framecount += 1;
+            if done {
+                break;
+            }
+        }
         Ok(())
     }
 

@@ -24,6 +24,8 @@ pub struct Video {
     pub(crate) oldgamestate: i32,
     pub(crate) fullscreen: bool,
     pub(crate) viewactivestate: bool,
+    pub(crate) menuactivestate: bool,
+    pub(crate) inhelpscreensstate: bool,
     pub(crate) borderdrawcount: i32,
     /// `screenblocks`, `screenSize`, `detailLevel` (the menu's settings).
     pub screenblocks: i32,
@@ -57,6 +59,8 @@ impl Video {
             oldgamestate: -1,
             fullscreen: false,
             viewactivestate: false,
+            menuactivestate: false,
+            inhelpscreensstate: false,
             borderdrawcount: 0,
             screenblocks: 10,
             detail: 0,
@@ -77,6 +81,13 @@ impl Video {
             self.screenblocks += 1;
         }
         // R_SetViewSize
+        self.setsizeneeded = true;
+        self.setblocks = self.screenblocks;
+        self.setdetail = self.detail;
+    }
+
+    /// `R_SetViewSize` with the current `screenblocks` and `detailLevel`.
+    pub fn set_view_size(&mut self) {
         self.setsizeneeded = true;
         self.setblocks = self.screenblocks;
         self.setdetail = self.detail;
