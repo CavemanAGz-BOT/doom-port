@@ -8,11 +8,15 @@
 //! The virtual clock (`World::snd.vclock`, ms) starts at 1000 and only
 //! moves when the game sleeps or when the harness moves it forward.
 
+use crate::automap::AmNotify;
 use crate::bsp::{render_player_view, ViewSize};
 use crate::display::{Melt, Video};
 use crate::finish::{self, Finale, Intermission, Next};
 use crate::game::Game;
+use crate::input::{EvType, Event, Input, KEY_EQUALS, KEY_ESCAPE, KEY_F1, KEY_F10, KEY_F11, KEY_F12, KEY_MINUS};
 use crate::sounds;
+use crate::stbar::{CheatAction, Patch, StEvent};
+use crate::world::SoundOrigin;
 use crate::wad::WadError;
 use crate::world::{
     GameMode, GameVersion, TicCmd, BT_SPECIAL, GA_COMPLETED, GA_LOADLEVEL, GA_NOTHING, GA_PLAYDEMO, GA_VICTORY,
@@ -29,8 +33,13 @@ const BACKUPTICS: usize = 128;
 
 /// Where the ticcmds come from and where each tic's state goes.
 pub trait Hooks {
-    /// `G_BuildTiccmd` for game tic `maketic`.
-    fn build_ticcmd(&mut self, maketic: i32) -> TicCmd;
+    /// `DG_HarnessTiccmd`: the ticcmd for game tic `maketic`, given the one
+    /// `G_BuildTiccmd` built from the keys.
+    fn build_ticcmd(&mut self, maketic: i32, cmd: TicCmd) -> TicCmd;
+    /// `DG_GetKey`: the next key event (pressed, key), if any.
+    fn get_key(&mut self) -> Option<(bool, u8)> {
+        None
+    }
     /// `DG_HarnessAfterTicker`: called at the end of every `G_Ticker`.
     fn after_ticker(&mut self, g: &mut Game, ml: &MainLoop);
     /// `DG_DrawFrame`: frame `framecount` is presented with these pixels
@@ -77,6 +86,15 @@ pub struct MainLoop {
     defdemoname: &'static [u8],
     demo: Vec<u8>,
     demo_p: usize,
+    /// The keyboard (`gamekeydown`, the event queue, ...).
+    pub input: Input,
+    /// `paused`.
+    pub paused: bool,
+    /// `viewactive` of g_game.c.
+    pub viewactive: bool,
+    /// `screenblocks` and `setsizeneeded` (m_menu.c, r_main.c).
+    pub screenblocks: i32,
+    setsizeneeded: bool,
 }
 
 impl Default for MainLoop {
@@ -110,6 +128,11 @@ impl MainLoop {
             defdemoname: b"",
             demo: Vec::new(),
             demo_p: 0,
+            input: Input::new(),
+            paused: false,
+            viewactive: false,
+            screenblocks: 10,
+            setsizeneeded: false,
         }
     }
 
@@ -200,10 +223,26 @@ impl MainLoop {
         }
         // G_InitNew, its G_DoLoadLevel as the main loop does it.
         self.demoplayback = false;
+        self.init_new_flags(g);
         g.init_new_settings(skill, episode, map)?;
         self.do_load_level(g)?;
         self.demoplayback = true;
         Ok(())
+    }
+
+    /// What `G_InitNew` does to the loop's flags (before its level load):
+    /// unpause, close the automap (without `AM_Stop`), view active.
+    pub fn init_new_flags(&mut self, g: &mut Game) {
+        if self.paused {
+            self.paused = false;
+            g.resume_sound();
+        }
+        self.paused = false;
+        if let Some(v) = self.video.as_deref_mut() {
+            v.am.active = false;
+        }
+        g.world.automapactive = false;
+        self.viewactive = true;
     }
 
     /// `G_ReadDemoTiccmd`.
@@ -273,20 +312,121 @@ impl MainLoop {
     }
 
     /// `BuildNewTic`.
-    fn build_new_tic(&mut self, hooks: &mut dyn Hooks) -> bool {
+    fn build_new_tic(&mut self, g: &mut Game, hooks: &mut dyn Hooks) -> Result<bool, WadError> {
         let gameticdiv = self.gametic;
+        // I_StartTic
+        self.input.get_events(|| hooks.get_key());
+        // D_ProcessEvents
+        while let Some(ev) = self.input.pop_event() {
+            if self.m_responder(g, &ev) {
+                continue; // menu ate the event
+            }
+            self.g_responder(g, &ev)?;
+        }
+        // (M_Ticker only animates the menu's skull)
         // (new_sync is false)
         if self.maketic - gameticdiv >= 5 {
-            return false;
+            return Ok(false);
         }
-        let cmd = hooks.build_ticcmd(self.maketic);
+        let cmd = self.input.build_ticcmd();
+        let cmd = hooks.build_ticcmd(self.maketic, cmd);
         self.ticdata[self.maketic as usize % BACKUPTICS] = cmd;
         self.maketic += 1;
-        true
+        Ok(true)
+    }
+
+    /// `M_Responder` with the menu never active: the screen size keys.
+    /// Everything that would open a menu is not ported.
+    fn m_responder(&mut self, g: &mut Game, ev: &Event) -> bool {
+        if ev.kind != EvType::KeyDown {
+            return false;
+        }
+        let key = ev.data1;
+        let automapactive = self.video.as_ref().is_some_and(|v| v.am.active);
+        if key == KEY_MINUS || key == KEY_EQUALS {
+            if automapactive {
+                return false;
+            }
+            // M_SizeDisplay
+            let screen_size = self.screenblocks - 3;
+            if key == KEY_MINUS && screen_size > 0 {
+                self.screenblocks -= 1;
+            } else if key == KEY_EQUALS && screen_size < 8 {
+                self.screenblocks += 1;
+            }
+            // R_SetViewSize
+            self.setsizeneeded = true;
+            g.world.start_sound(SoundOrigin::None, sounds::SFX_STNMOV);
+            return true;
+        }
+        if key == KEY_ESCAPE || (KEY_F1..=KEY_F10).contains(&key) || key == KEY_F11 {
+            g.world.missing("M_Responder: the menus");
+            return true;
+        }
+        false
+    }
+
+    /// `G_Responder`.
+    fn g_responder(&mut self, g: &mut Game, ev: &Event) -> Result<bool, WadError> {
+        let keydown = ev.kind == EvType::KeyDown;
+        // allow spy mode changes even during the demo
+        if self.gamestate == GS_LEVEL && keydown && ev.data1 == KEY_F12 && g.world.deathmatch == 0 {
+            // spy mode: with one player, displayplayer stays the console
+            // player
+            return Ok(true);
+        }
+        // any other key pops up menu if in demos
+        if g.world.gameaction == GA_NOTHING && (self.demoplayback || self.gamestate == GS_DEMOSCREEN) {
+            if keydown {
+                g.world.missing("M_StartControlPanel");
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if self.gamestate == GS_LEVEL {
+            if let Some(v) = self.video.as_deref_mut() {
+                if v.hu.responder(keydown, ev.data1) {
+                    return Ok(true); // chat ate the event
+                }
+                let st = StEvent { keydown, data1: ev.data1, data2: ev.data2 };
+                if let Some(a) = v.st.responder(&mut g.world, st) {
+                    match a {
+                        CheatAction::ChangeMusic(m) => g.change_music(m, true)?,
+                        CheatAction::InitNew(..) => g.world.missing("G_DeferedInitNew (idclev)"),
+                    }
+                }
+                let r = v.am.responder(&mut g.world, &mut g.wad, keydown, ev.data1, ev.data2)?;
+                for n in [r.notify, r.notify2].into_iter().flatten() {
+                    Self::am_notify(v, g, n);
+                }
+                if let Some(va) = r.viewactive {
+                    self.viewactive = va;
+                }
+                g.world.automapactive = v.am.active;
+                if r.eaten {
+                    return Ok(true); // automap ate it
+                }
+            }
+        }
+        if self.gamestate == GS_FINALE && keydown {
+            g.world.missing("F_Responder");
+        }
+        Ok(self.input.game_key(ev))
+    }
+
+    /// `ST_Responder(&st_notify)` of `AM_Start` / `AM_Stop`.
+    fn am_notify(v: &mut Video, g: &mut Game, n: AmNotify) {
+        let ev = match n {
+            AmNotify::Entered => StEvent::AM_ENTERED,
+            AmNotify::Exited => StEvent::AM_EXITED,
+        };
+        if v.st.responder(&mut g.world, ev).is_some() {
+            g.world.missing("a cheat from the automap's notification");
+        }
     }
 
     /// `NetUpdate`.
-    fn net_update(&mut self, g: &Game, hooks: &mut dyn Hooks) {
+    fn net_update(&mut self, g: &mut Game, hooks: &mut dyn Hooks) -> Result<(), WadError> {
         // check time
         let nowtime = self.adjusted_time(g);
         let mut newtics = nowtime - self.lasttime;
@@ -300,10 +440,11 @@ impl MainLoop {
         }
         // build new ticcmds for console player
         for _ in 0..newtics {
-            if !self.build_new_tic(hooks) {
+            if !self.build_new_tic(g, hooks)? {
                 break;
             }
         }
+        Ok(())
     }
 
     /// `TryRunTics`.
@@ -312,7 +453,7 @@ impl MainLoop {
         let entertic = self.get_time(g);
         let realtics = entertic - self.oldentertics;
         self.oldentertics = entertic;
-        self.net_update(g, hooks);
+        self.net_update(g, hooks)?;
         let mut lowtic = self.maketic;
         let availabletics = lowtic - self.gametic;
         // decide how many tics to run (the old sync code)
@@ -328,7 +469,7 @@ impl MainLoop {
         }
         // wait for new tics if needed
         while lowtic < self.gametic + counts {
-            self.net_update(g, hooks);
+            self.net_update(g, hooks)?;
             lowtic = self.maketic;
             if lowtic < self.gametic {
                 return Err(WadError("TryRunTics: lowtic < gametic".into()));
@@ -359,7 +500,7 @@ impl MainLoop {
             if c.buttons & BT_SPECIAL != 0 {
                 c.buttons = 0;
             }
-            self.net_update(g, hooks); // check for new console commands
+            self.net_update(g, hooks)?; // check for new console commands
             if g.world.unimplemented.is_some() {
                 return Ok(());
             }
@@ -382,6 +523,15 @@ impl MainLoop {
                 GA_LOADLEVEL => self.do_load_level(g)?,
                 GA_COMPLETED => {
                     // G_DoCompleted
+                    if let Some(v) = self.video.as_deref_mut() {
+                        if v.am.active {
+                            if let Some(n) = v.am.stop() {
+                                Self::am_notify(v, g, n);
+                            }
+                        }
+                    }
+                    g.world.automapactive = false;
+                    self.viewactive = false;
                     if let Some(wm) = finish::do_completed(g) {
                         self.gamestate = GS_INTERMISSION;
                         self.wi.start(g, wm);
@@ -392,6 +542,7 @@ impl MainLoop {
                 GA_WORLDDONE => {
                     // G_DoWorldDone
                     self.gamestate = GS_LEVEL;
+                    self.viewactive = true;
                     g.world.gamemap = self.wi.next_map() + 1;
                     self.do_load_level(g)?;
                     g.world.gameaction = GA_NOTHING;
@@ -411,7 +562,7 @@ impl MainLoop {
                 if let Some(p) = v.st.start(&g.world, owned) {
                     v.set_palette(p);
                 }
-                v.hu.start();
+                v.hu.start(&g.world);
             }
         }
         // get commands
@@ -432,16 +583,40 @@ impl MainLoop {
         }
         // check for special buttons
         let cp = g.world.consoleplayer;
-        if g.world.players[cp].cmd.buttons & BT_SPECIAL != 0 {
-            g.world.missing("special buttons (pause, savegame)");
+        for i in 0..MAXPLAYERS {
+            if g.world.playeringame[i] && g.world.players[i].cmd.buttons & BT_SPECIAL != 0 {
+                match g.world.players[i].cmd.buttons & 3 {
+                    1 => {
+                        // BTS_PAUSE
+                        self.paused = !self.paused;
+                        if self.paused {
+                            g.pause_sound();
+                        } else {
+                            g.resume_sound();
+                        }
+                    }
+                    2 => g.world.missing("BTS_SAVEGAME"),
+                    _ => {}
+                }
+            }
         }
         if self.gamestate == GS_LEVEL {
             // P_Ticker
-            g.world.ticker();
+            if !self.paused {
+                g.world.ticker();
+            }
             // ST_Ticker: st_randomnumber = M_Random ()
             let r = g.world.rnd.m_random();
             if let Some(v) = self.video.as_deref_mut() {
+                if g.world.am_stop_request {
+                    // P_KillMobj's AM_Stop
+                    g.world.am_stop_request = false;
+                    if let Some(n) = v.am.stop() {
+                        Self::am_notify(v, g, n);
+                    }
+                }
                 v.st.ticker(&g.world, r);
+                v.am.ticker(&g.world);
                 v.hu.ticker(&mut g.world);
             } else {
                 // HU_Ticker: the message is shown, and taken from the player.
@@ -480,6 +655,10 @@ impl MainLoop {
         self.gamestate = GS_LEVEL;
         g.do_load_level()?;
         g.world.gameaction = GA_NOTHING;
+        // clear cmd building stuff
+        self.input.gamekeydown = [false; 256];
+        self.input.sendpause = false;
+        self.paused = false;
         Ok(())
     }
 
@@ -543,21 +722,31 @@ impl MainLoop {
     }
 
     fn display_video(&mut self, g: &mut Game, hooks: &mut dyn Hooks, v: &mut Video) -> Result<(), WadError> {
-        // (setsizeneeded is false: D_DoomLoop ran R_ExecuteSetViewSize.)
-        let viewheight = 168;
-        let automapactive = false;
+        // change the view size if needed
+        if self.setsizeneeded {
+            // R_ExecuteSetViewSize (high detail)
+            v.r.set_view_size(self.screenblocks, 0);
+            self.setsizeneeded = false;
+            v.oldgamestate = -1; // force background redraw
+            v.borderdrawcount = 3;
+        }
+        let (viewwindowx, viewwindowy, _, viewheight, scaledviewwidth) = v.r.window();
         // save the current screen if about to wipe
         let wipe = self.gamestate != self.wipegamestate;
         let wipe_start = if wipe { Some(v.r.screen.clone()) } else { None };
         if self.gamestate == GS_LEVEL && self.gametic != 0 {
-            v.hu.erase();
+            v.hu_erase();
         }
         // do buffered drawing
         match self.gamestate {
             GS_LEVEL => {
                 if self.gametic != 0 {
+                    if v.am.active {
+                        v.am.drawer(&mut v.r.screen, &g.world)?;
+                    }
                     let redrawsbar = wipe || (viewheight != 200 && v.fullscreen);
                     let fullscreen = viewheight == 200;
+                    let automapactive = v.am.active;
                     let (st, screen) = (&mut v.st, &mut v.r.screen);
                     if let Some(p) = st.drawer(screen, &g.world, fullscreen, redrawsbar, automapactive)? {
                         v.set_palette(p);
@@ -573,19 +762,43 @@ impl MainLoop {
             return Ok(());
         }
         // draw the view directly
-        if self.gamestate == GS_LEVEL && self.gametic != 0 {
+        if self.gamestate == GS_LEVEL && !v.am.active && self.gametic != 0 {
             v.render_view(g)?;
-            v.hu.drawer(&mut v.r.screen)?;
+        }
+        if self.gamestate == GS_LEVEL && self.gametic != 0 {
+            v.hu.drawer(&mut v.r.screen, v.am.active)?;
         }
         // clean up border stuff
         if self.gamestate != v.oldgamestate && self.gamestate != GS_LEVEL {
             v.set_palette(0);
         }
-        // (R_FillBackScreen and R_DrawViewBorder draw nothing when the view
-        // is as wide as the screen.)
+        // see if the border needs to be initially drawn
+        if self.gamestate == GS_LEVEL && v.oldgamestate != GS_LEVEL {
+            v.viewactivestate = false; // view was not active
+            v.fill_back_screen(g)?; // draw the pattern into the back screen
+        }
+        // see if the border needs to be updated to the screen
+        if self.gamestate == GS_LEVEL && !v.am.active && scaledviewwidth != 320 {
+            // (the menu is never active)
+            if !v.viewactivestate {
+                v.borderdrawcount = 3;
+            }
+            if v.borderdrawcount != 0 {
+                v.draw_view_border(); // erase old menu stuff
+                v.borderdrawcount -= 1;
+            }
+        }
+        v.viewactivestate = self.viewactive;
         v.oldgamestate = self.gamestate;
         self.wipegamestate = self.gamestate;
-        // (not paused; the menu is not active, M_Drawer draws nothing)
+        // draw pause pic
+        if self.paused {
+            let y = if v.am.active { 4 } else { viewwindowy + 4 };
+            let p = Patch::load(&mut g.wad, b"M_PAUSE")?;
+            p.draw(&mut v.r.screen, viewwindowx + (scaledviewwidth - 68) / 2, y)?;
+        }
+        // (the menu is not active, M_Drawer draws nothing; NetUpdate finds
+        // no new tics: the clock has not moved since TryRunTics)
         let Some(start) = wipe_start else {
             // normal update
             hooks.frame(self.framecount, &v.r.screen, &v.pal);
@@ -634,8 +847,8 @@ mod tests {
     }
 
     impl Hooks for Idle {
-        fn build_ticcmd(&mut self, _maketic: i32) -> TicCmd {
-            TicCmd::default()
+        fn build_ticcmd(&mut self, _maketic: i32, cmd: TicCmd) -> TicCmd {
+            cmd
         }
         fn after_ticker(&mut self, _g: &mut Game, ml: &MainLoop) {
             if ml.gamestate == GS_LEVEL {

@@ -2,13 +2,15 @@
 //! `I_SetPalette` last set, the 3D view, the status bar, the heads-up
 //! messages, title pages and the pixels of f_wipe.c's melt.
 
+use crate::automap::Automap;
 use crate::game::Game;
-use crate::hud::Hud;
+use crate::hud::{EraseView, Hud};
 use crate::render::{init_pic_anims, update_anims, Anim, Renderer};
 use crate::stbar::{Patch, StatusBar};
 use crate::tables::GAMMATABLE;
 use crate::video::{SCREENHEIGHT, SCREENWIDTH};
 use crate::wad::WadError;
+use crate::world::GameMode;
 
 /// The drawing side of the game.
 pub struct Video {
@@ -16,6 +18,10 @@ pub struct Video {
     anims: Vec<Anim>,
     pub st: StatusBar,
     pub hu: Hud,
+    pub am: Automap,
+    /// r_draw.c's `background_buffer` (320x168), when the view is
+    /// smaller than the screen.
+    pub background: Option<Vec<u8>>,
     /// The colours `I_SetPalette` last set (gamma 0), by palette index.
     pub pal: [[u8; 3]; 256],
     /// `usegamma` (the default config: 0).
@@ -23,6 +29,8 @@ pub struct Video {
     /// Statics of `D_Display`.
     pub(crate) oldgamestate: i32,
     pub(crate) fullscreen: bool,
+    pub(crate) viewactivestate: bool,
+    pub(crate) borderdrawcount: i32,
 }
 
 impl Video {
@@ -39,11 +47,112 @@ impl Video {
             anims,
             st,
             hu,
+            am: Automap::new(),
+            background: None,
             pal: [[0; 3]; 256],
             usegamma: 0,
             oldgamestate: -1,
             fullscreen: false,
+            viewactivestate: false,
+            borderdrawcount: 0,
         })
+    }
+
+    /// `HU_Erase` on the screen.
+    pub fn hu_erase(&mut self) {
+        let (viewwindowx, viewwindowy, viewwidth, viewheight, _) = self.r.window();
+        let v = EraseView {
+            automapactive: self.am.active,
+            viewwindowx,
+            viewwindowy,
+            viewwidth,
+            viewheight,
+            background: self.background.as_deref(),
+        };
+        self.hu.erase(&mut self.r.screen, &v);
+    }
+
+    /// `R_FillBackScreen`.
+    pub fn fill_back_screen(&mut self, g: &mut Game) -> Result<(), WadError> {
+        let (viewwindowx, viewwindowy, _, viewheight, scaledviewwidth) = self.r.window();
+        // If we are running full screen, there is no need to do any of
+        // this, and the background buffer can be freed.
+        if scaledviewwidth == SCREENWIDTH as i32 {
+            self.background = None;
+            return Ok(());
+        }
+        let rows = SCREENHEIGHT - 32;
+        let name: &[u8] = if g.world.gamemode == GameMode::Commercial { b"GRNROCK" } else { b"FLOOR7_2" };
+        let lump = g.wad.get_num_for_name(name)?;
+        let src = g.wad.cache_lump_num(lump)?.to_vec();
+        // The buffer is drawn into as a whole screen (V_UseBuffer), so it
+        // has the screen's size; only its first 168 rows are used.
+        let mut b = vec![0u8; SCREEN_BYTES];
+        for y in 0..rows {
+            for x in 0..SCREENWIDTH / 64 {
+                let d = y * SCREENWIDTH + x * 64;
+                let sofs = (y & 63) << 6;
+                b[d..d + 64].copy_from_slice(&src[sofs..sofs + 64]);
+            }
+        }
+        // Draw screen and bezel; this is done to a separate screen buffer.
+        let pat = |g: &mut Game, n: &[u8]| Patch::load(&mut g.wad, n);
+        let p = pat(g, b"brdr_t")?;
+        for x in (0..scaledviewwidth).step_by(8) {
+            p.draw(&mut b, viewwindowx + x, viewwindowy - 8)?;
+        }
+        let p = pat(g, b"brdr_b")?;
+        for x in (0..scaledviewwidth).step_by(8) {
+            p.draw(&mut b, viewwindowx + x, viewwindowy + viewheight)?;
+        }
+        let p = pat(g, b"brdr_l")?;
+        for y in (0..viewheight).step_by(8) {
+            p.draw(&mut b, viewwindowx - 8, viewwindowy + y)?;
+        }
+        let p = pat(g, b"brdr_r")?;
+        for y in (0..viewheight).step_by(8) {
+            p.draw(&mut b, viewwindowx + scaledviewwidth, viewwindowy + y)?;
+        }
+        // Draw beveled edge.
+        pat(g, b"brdr_tl")?.draw(&mut b, viewwindowx - 8, viewwindowy - 8)?;
+        pat(g, b"brdr_tr")?.draw(&mut b, viewwindowx + scaledviewwidth, viewwindowy - 8)?;
+        pat(g, b"brdr_bl")?.draw(&mut b, viewwindowx - 8, viewwindowy + viewheight)?;
+        pat(g, b"brdr_br")?.draw(&mut b, viewwindowx + scaledviewwidth, viewwindowy + viewheight)?;
+        b.truncate(SCREENWIDTH * rows);
+        self.background = Some(b);
+        Ok(())
+    }
+
+    /// `R_DrawViewBorder`.
+    pub fn draw_view_border(&mut self) {
+        let (_, _, _, viewheight, scaledviewwidth) = self.r.window();
+        let sw = SCREENWIDTH as i32;
+        if scaledviewwidth == sw {
+            return;
+        }
+        let v = EraseView {
+            automapactive: false,
+            viewwindowx: 0,
+            viewwindowy: 0,
+            viewwidth: 0,
+            viewheight: 0,
+            background: self.background.as_deref(),
+        };
+        let screen = &mut self.r.screen;
+        let top = ((SCREENHEIGHT as i32 - 32) - viewheight) / 2;
+        let mut side = (sw - scaledviewwidth) / 2;
+        // copy top and one line of left side
+        v.video_erase(screen, 0, top * sw + side);
+        // copy one line of right side and bottom
+        let ofs = (viewheight + top) * sw - side;
+        v.video_erase(screen, ofs, top * sw + side);
+        // copy sides using wraparound
+        let mut ofs = top * sw + sw - side;
+        side <<= 1;
+        for _ in 1..viewheight {
+            v.video_erase(screen, ofs, side);
+            ofs += sw;
+        }
     }
 
     /// `I_SetPalette` with PLAYPAL palette `n`.

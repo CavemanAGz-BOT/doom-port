@@ -15,6 +15,11 @@ use crate::script::Script;
 use crate::wadmode::Stop;
 
 struct GameHooks<'a> {
+    sc: &'a Script,
+    /// `keypos` and `keyavail`: the keys read so far and the keys
+    /// available (those of ticks up to the current one, in script order).
+    keypos: usize,
+    keyavail: usize,
     out: &'a mut Vec<u8>,
     full: &'a mut Option<Vec<u8>>,
     /// The harness tick being run (`curtick`).
@@ -32,9 +37,17 @@ impl GameHooks<'_> {
 }
 
 impl Hooks for GameHooks<'_> {
-    fn build_ticcmd(&mut self, _maketic: i32) -> TicCmd {
-        // G_BuildTiccmd with no keys down.
-        TicCmd::default()
+    fn build_ticcmd(&mut self, _maketic: i32, cmd: TicCmd) -> TicCmd {
+        cmd
+    }
+
+    fn get_key(&mut self) -> Option<(bool, u8)> {
+        if self.keypos >= self.keyavail {
+            return None;
+        }
+        let k = &self.sc.keys[self.keypos];
+        self.keypos += 1;
+        Some((k.pressed, k.key as u8))
     }
 
     fn after_ticker(&mut self, g: &mut Game, _ml: &MainLoop) {
@@ -81,6 +94,7 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         Err(e) => return Err((Stop::Error(e), 0, 0)),
     }
     let started = if g.opts.autostart {
+        ml.init_new_flags(&mut g);
         let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
         g.init_new(skill, episode, map)
     } else {
@@ -90,7 +104,13 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
     if let Err(e) = started {
         return Err((Stop::Error(e), 0, 0));
     }
-    let mut hooks = GameHooks { out, full, curtick: 0 };
+    let mut hooks = GameHooks { sc, keypos: 0, keyavail: 0, out, full, curtick: 0 };
+    let avail = |hooks: &mut GameHooks, k: i32| {
+        while hooks.keyavail < sc.keys.len() && sc.keys[hooks.keyavail].tick <= k {
+            hooks.keyavail += 1;
+        }
+    };
+    avail(&mut hooks, 0);
     let fail = |g: &mut Game, hooks: &mut GameHooks, ml: &MainLoop, e: Option<WadError>, k: i32| {
         hooks.flush_sound(g);
         let e = e.unwrap_or_else(|| {
@@ -112,6 +132,7 @@ pub fn run(sc: &Script, out: &mut Vec<u8>, full: &mut Option<Vec<u8>>) -> Result
         if g.world.snd.vclock < t {
             g.world.snd.vclock = t;
         }
+        avail(&mut hooks, k);
         while c < sc.calls.len() && sc.calls[c].tick <= k {
             let call = sc.calls[c];
             if call.tick == k && ml.gamestate == GS_LEVEL && g.world.gameaction == GA_NOTHING {

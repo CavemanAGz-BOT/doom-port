@@ -1,11 +1,117 @@
 //! The heads-up display: hu_stuff.c and hu_lib.c in single player, the
-//! message line at the top of the screen. (The chat line is never on, and
-//! the level title is only drawn with the automap.)
+//! message line at the top of the screen and the level title the automap
+//! shows. (The chat line is never on.)
 
 use crate::stbar::Patch;
 use crate::video::SCREENWIDTH;
 use crate::wad::{Wad, WadError};
-use crate::world::World;
+use crate::world::{GameMode, GameVersion, World};
+
+/// `mapnames` of hu_stuff.c (Doom 1 level titles).
+const MAPNAMES: [&str; 45] = [
+    "E1M1: Hangar",
+    "E1M2: Nuclear Plant",
+    "E1M3: Toxin Refinery",
+    "E1M4: Command Control",
+    "E1M5: Phobos Lab",
+    "E1M6: Central Processing",
+    "E1M7: Computer Station",
+    "E1M8: Phobos Anomaly",
+    "E1M9: Military Base",
+    "E2M1: Deimos Anomaly",
+    "E2M2: Containment Area",
+    "E2M3: Refinery",
+    "E2M4: Deimos Lab",
+    "E2M5: Command Center",
+    "E2M6: Halls of the Damned",
+    "E2M7: Spawning Vats",
+    "E2M8: Tower of Babel",
+    "E2M9: Fortress of Mystery",
+    "E3M1: Hell Keep",
+    "E3M2: Slough of Despair",
+    "E3M3: Pandemonium",
+    "E3M4: House of Pain",
+    "E3M5: Unholy Cathedral",
+    "E3M6: Mt. Erebus",
+    "E3M7: Limbo",
+    "E3M8: Dis",
+    "E3M9: Warrens",
+    "E4M1: Hell Beneath",
+    "E4M2: Perfect Hatred",
+    "E4M3: Sever The Wicked",
+    "E4M4: Unruly Evil",
+    "E4M5: They Will Repent",
+    "E4M6: Against Thee Wickedly",
+    "E4M7: And Hell Followed",
+    "E4M8: Unto The Cruel",
+    "E4M9: Fear",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+    "NEWLEVEL",
+];
+
+/// `mapnames_commercial` of hu_stuff.c (Doom II level titles).
+const MAPNAMES_COMMERCIAL: [&str; 32] = [
+    "level 1: entryway",
+    "level 2: underhalls",
+    "level 3: the gantlet",
+    "level 4: the focus",
+    "level 5: the waste tunnels",
+    "level 6: the crusher",
+    "level 7: dead simple",
+    "level 8: tricks and traps",
+    "level 9: the pit",
+    "level 10: refueling base",
+    "level 11: 'o' of destruction!",
+    "level 12: the factory",
+    "level 13: downtown",
+    "level 14: the inmost dens",
+    "level 15: industrial zone",
+    "level 16: suburbs",
+    "level 17: tenements",
+    "level 18: the courtyard",
+    "level 19: the citadel",
+    "level 20: gotcha!",
+    "level 21: nirvana",
+    "level 22: the catacombs",
+    "level 23: barrels o' fun",
+    "level 24: the chasm",
+    "level 25: bloodfalls",
+    "level 26: the abandoned mines",
+    "level 27: monster condo",
+    "level 28: the spirit world",
+    "level 29: the living end",
+    "level 30: icon of sin",
+    "level 31: wolfenstein",
+    "level 32: grosse",
+];
+
+/// What `HUlib_eraseTextLine` needs of the view: `R_VideoErase` copies
+/// from the background buffer `R_FillBackScreen` drew.
+pub struct EraseView<'a> {
+    pub automapactive: bool,
+    pub viewwindowx: i32,
+    pub viewwindowy: i32,
+    pub viewwidth: i32,
+    pub viewheight: i32,
+    pub background: Option<&'a [u8]>,
+}
+
+impl EraseView<'_> {
+    /// `R_VideoErase`.
+    pub fn video_erase(&self, screen: &mut [u8], ofs: i32, count: i32) {
+        if let Some(b) = self.background {
+            let (o, c) = (ofs as usize, count as usize);
+            screen[o..o + c].copy_from_slice(&b[o..o + c]);
+        }
+    }
+}
 
 const HU_FONTSTART: u8 = b'!';
 const HU_FONTEND: u8 = b'_';
@@ -62,9 +168,25 @@ impl TextLine {
         Ok(())
     }
 
-    /// `HUlib_eraseTextLine` with the view filling the screen's width
-    /// (`viewwindowx` 0): only the update count goes down.
-    fn erase(&mut self) {
+    /// `HUlib_eraseTextLine`.
+    fn erase(&mut self, screen: &mut [u8], font: &[Patch], v: &EraseView) {
+        // Only erases when NOT in automap and the screen is reduced, and the
+        // text must either need updating or refreshing (because of a recent
+        // change back from the automap)
+        if !v.automapactive && v.viewwindowx != 0 && self.needsupdate != 0 {
+            let lh = font[0].height() + 1;
+            let sw = SCREENWIDTH as i32;
+            for y in self.y..self.y + lh {
+                let yoffset = y * sw;
+                if y < v.viewwindowy || y >= v.viewwindowy + v.viewheight {
+                    v.video_erase(screen, yoffset, sw); // erase entire line
+                } else {
+                    v.video_erase(screen, yoffset, v.viewwindowx); // erase left border
+                    v.video_erase(screen, yoffset + v.viewwindowx + v.viewwidth, v.viewwindowx);
+                    // erase right border
+                }
+            }
+        }
         if self.needsupdate != 0 {
             self.needsupdate -= 1;
         }
@@ -83,6 +205,12 @@ pub struct Hud {
     message_nottobefuckedwith: bool,
     message_counter: i32,
     headsupactive: bool,
+    /// `w_title`.
+    title: TextLine,
+    /// `w_chat`'s line and `laston` (`chat_on` is always false).
+    chat: TextLine,
+    chat_laston: bool,
+    altdown: bool,
     /// `showMessages` (the default config: on).
     pub show_messages: bool,
 }
@@ -103,19 +231,61 @@ impl Hud {
             message_nottobefuckedwith: false,
             message_counter: 0,
             headsupactive: false,
+            title: TextLine::default(),
+            chat: TextLine::default(),
+            chat_laston: true,
+            altdown: false,
             show_messages: true,
         })
     }
 
     /// `HU_Start`.
-    pub fn start(&mut self) {
+    pub fn start(&mut self, w: &World) {
         self.message_on = false;
         self.message_dontfuckwithme = false;
         self.message_nottobefuckedwith = false;
         // HUlib_initSText(&w_message, HU_MSGX, HU_MSGY, 1, ...)
         self.message_laston = true;
         self.message = TextLine { x: 0, y: 0, l: Vec::new(), needsupdate: 1 };
+        // create the map title widget
+        let h = self.font[0].height();
+        self.title = TextLine { x: 0, y: 167 - h, l: Vec::new(), needsupdate: 1 };
+        let s = if w.gameversion == GameVersion::Chex {
+            MAPNAMES[(w.gamemap - 1) as usize]
+        } else if w.gamemode == GameMode::Commercial {
+            MAPNAMES_COMMERCIAL[(w.gamemap - 1) as usize]
+        } else {
+            MAPNAMES[((w.gameepisode - 1) * 9 + w.gamemap - 1) as usize]
+        };
+        for &c in s.as_bytes() {
+            self.title.add_char(c);
+        }
+        // create the chat widget (HUlib_initIText at HU_INPUTX, HU_INPUTY)
+        self.chat = TextLine { x: 0, y: h + 1, l: Vec::new(), needsupdate: 1 };
+        self.chat_laston = true;
         self.headsupactive = true;
+    }
+
+    /// `HU_Responder` in single player: returns whether the event is eaten.
+    pub fn responder(&mut self, keydown: bool, data1: i32) -> bool {
+        use crate::input::{KEY_ENTER, KEY_LALT, KEY_RALT, KEY_RSHIFT};
+        if data1 == KEY_RSHIFT {
+            return false;
+        } else if data1 == KEY_RALT || data1 == KEY_LALT {
+            self.altdown = keydown;
+            return false;
+        }
+        if !keydown {
+            return false;
+        }
+        // (chat is never on; the chat keys only work in net games)
+        if data1 == KEY_ENTER {
+            // key_message_refresh
+            self.message_on = true;
+            self.message_counter = HU_MSGTIMEOUT;
+            return true;
+        }
+        false
     }
 
     /// `HU_Ticker`: takes the console player's message.
@@ -151,19 +321,31 @@ impl Hud {
         }
     }
 
-    /// `HU_Erase` (the view is as wide as the screen).
-    pub fn erase(&mut self) {
+    /// `HU_Erase`.
+    pub fn erase(&mut self, screen: &mut [u8], v: &EraseView) {
+        // HUlib_eraseSText(&w_message)
         if self.message_laston && !self.message_on {
             self.message.needsupdate = 4;
         }
-        self.message.erase();
+        self.message.erase(screen, &self.font, v);
         self.message_laston = self.message_on;
+        // HUlib_eraseIText(&w_chat)
+        if self.chat_laston {
+            self.chat.needsupdate = 4;
+        }
+        self.chat.erase(screen, &self.font, v);
+        self.chat_laston = false;
+        // HUlib_eraseTextLine(&w_title)
+        self.title.erase(screen, &self.font, v);
     }
 
-    /// `HU_Drawer` without the automap.
-    pub fn drawer(&self, screen: &mut [u8]) -> Result<(), WadError> {
+    /// `HU_Drawer`.
+    pub fn drawer(&self, screen: &mut [u8], automapactive: bool) -> Result<(), WadError> {
         if self.message_on {
             self.message.draw(screen, &self.font)?;
+        }
+        if automapactive {
+            self.title.draw(screen, &self.font)?;
         }
         Ok(())
     }

@@ -537,7 +537,11 @@ impl World {
             self.mo_mut(target).flags &= !info::MF_SOLID;
             self.players[tp].playerstate = PST_DEAD;
             self.drop_weapon(tp);
-            // (the automap is never active here: no AM_Stop)
+            if tp == self.consoleplayer && self.automapactive {
+                // don't die in auto map, switch view prior to dying
+                self.automapactive = false;
+                self.am_stop_request = true;
+            }
         }
         let ty = self.mo(target).type_;
         let inf = self.mobjinfo[ty as usize];

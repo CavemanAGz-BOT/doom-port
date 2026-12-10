@@ -472,6 +472,12 @@ pub struct World {
     /// `ST_Start` and `HU_Start` are due: `P_SpawnPlayer` spawned the
     /// console player, who owned these weapons then.
     pub st_start: Option<[i32; NUMWEAPONS]>,
+    /// `automapactive` (the automap keeps its own copy; this one is what
+    /// the simulation sees).
+    pub automapactive: bool,
+    /// `P_KillMobj` called `AM_Stop` (the console player died with the
+    /// automap open); the main loop runs it after `P_Ticker`.
+    pub am_stop_request: bool,
 }
 
 impl World {
@@ -510,6 +516,8 @@ impl World {
             iquehead: 0,
             iquetail: 0,
             unimplemented: None,
+            automapactive: false,
+            am_stop_request: false,
             onground: false,
             mv: Default::default(),
             sv: Default::default(),

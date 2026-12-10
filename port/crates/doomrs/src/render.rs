@@ -295,6 +295,13 @@ impl Renderer {
         }
     }
 
+    /// The view window: (`viewwindowx`, `viewwindowy`, `viewwidth`,
+    /// `viewheight`, `scaledviewwidth`).
+    pub fn window(&self) -> (i32, i32, i32, i32, i32) {
+        let v = self.view.as_ref().expect("R_ExecuteSetViewSize ran");
+        (v.viewwindowx, v.viewwindowy, v.viewwidth, v.viewheight, v.viewwidth << v.detailshift)
+    }
+
     /// `R_SetViewSize` followed by `R_ExecuteSetViewSize`.
     pub fn set_view_size(&mut self, setblocks: i32, setdetail: i32) {
         let (scaledviewwidth, viewheight) =

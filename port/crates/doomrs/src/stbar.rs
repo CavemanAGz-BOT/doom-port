@@ -1,13 +1,15 @@
-//! The status bar: st_stuff.c and st_lib.c (single player; no cheats, no
-//! chat). The widgets draw straight into the screen and only what changed is
+//! The status bar: st_stuff.c and st_lib.c (single player), with the
+//! cheat codes of `ST_Responder`. The widgets draw straight into the screen and only what changed is
 //! redrawn, so the state between frames is kept as the original keeps it.
 
 use crate::angle::point_to_angle2;
+use crate::cheat::CheatSeq;
 use crate::tables::{ANG180, ANG45};
 use crate::video::{draw_patch, SCREENWIDTH};
 use crate::wad::{Wad, WadError};
 use crate::world::{
-    World, AM_NOAMMO, CF_GODMODE, MAXPLAYERS, NUMWEAPONS, PW_INVULNERABILITY, PW_IRONFEET, PW_STRENGTH, WEAPONINFO,
+    GameMode, GameVersion, World, AM_NOAMMO, CF_GODMODE, CF_NOCLIP, MAXPLAYERS, NUMAMMO, NUMCARDS, NUMWEAPONS,
+    PW_INVULNERABILITY, PW_IRONFEET, PW_STRENGTH, WEAPONINFO, WP_CHAINSAW,
 };
 
 const TICRATE: i32 = 35;
@@ -185,6 +187,77 @@ pub struct StatusBar {
     arms: [MultIcon; 6],
     faces: MultIcon,
     keys: [MultIcon; 3],
+    cheats: Cheats,
+}
+
+/// The cheat sequences of st_stuff.c.
+#[derive(Clone, Debug)]
+struct Cheats {
+    mus: CheatSeq,
+    god: CheatSeq,
+    ammo: CheatSeq,
+    ammonokey: CheatSeq,
+    noclip: CheatSeq,
+    commercial_noclip: CheatSeq,
+    powerup: [CheatSeq; 7],
+    choppers: CheatSeq,
+    clev: CheatSeq,
+    mypos: CheatSeq,
+}
+
+impl Cheats {
+    fn new() -> Cheats {
+        Cheats {
+            mus: CheatSeq::new(b"idmus", 2),
+            god: CheatSeq::new(b"iddqd", 0),
+            ammo: CheatSeq::new(b"idkfa", 0),
+            ammonokey: CheatSeq::new(b"idfa", 0),
+            noclip: CheatSeq::new(b"idspispopd", 0),
+            commercial_noclip: CheatSeq::new(b"idclip", 0),
+            powerup: [
+                CheatSeq::new(b"idbeholdv", 0),
+                CheatSeq::new(b"idbeholds", 0),
+                CheatSeq::new(b"idbeholdi", 0),
+                CheatSeq::new(b"idbeholdr", 0),
+                CheatSeq::new(b"idbeholda", 0),
+                CheatSeq::new(b"idbeholdl", 0),
+                CheatSeq::new(b"idbehold", 0),
+            ],
+            choppers: CheatSeq::new(b"idchoppers", 0),
+            clev: CheatSeq::new(b"idclev", 2),
+            mypos: CheatSeq::new(b"idmypos", 0),
+        }
+    }
+}
+
+/// What a cheat asks of the rest of the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheatAction {
+    /// `S_ChangeMusic(musnum, 1)`.
+    ChangeMusic(i32),
+    /// `G_DeferedInitNew(skill, episode, map)`.
+    InitNew(i32, i32, i32),
+}
+
+const AM_MSGHEADER: i32 = ((b'a' as i32) << 24) + ((b'm' as i32) << 16);
+const AM_MSGENTERED: i32 = AM_MSGHEADER | ((b'e' as i32) << 8);
+const AM_MSGEXITED: i32 = AM_MSGHEADER | ((b'x' as i32) << 8);
+
+/// An event as `ST_Responder` sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct StEvent {
+    pub keydown: bool,
+    pub data1: i32,
+    pub data2: i32,
+}
+
+impl StEvent {
+    /// AM_Start's `st_notify`: `{ ev_keyup, AM_MSGENTERED, 0, 0 }`.
+    pub const AM_ENTERED: StEvent = StEvent { keydown: false, data1: AM_MSGENTERED, data2: 0 };
+    /// AM_Stop's `st_notify`, `{ 0, ev_keyup, AM_MSGEXITED, 0 }`: its
+    /// fields are shifted, so the status bar sees a key-down of key 1
+    /// typing character `(char) AM_MSGEXITED`.
+    pub const AM_EXITED: StEvent = StEvent { keydown: true, data1: 1, data2: AM_MSGEXITED };
 }
 
 /// A palette change for `I_SetPalette`: the PLAYPAL palette number.
@@ -253,6 +326,7 @@ impl StatusBar {
             arms: [0, 1, 2, 3, 4, 5].map(|i| mi(111 + (i % 3) * 12, 172 + (i / 3) * 10)),
             faces: mi(ST_FACESX, ST_FACESY),
             keys: [mi(239, 171), mi(239, 181), mi(239, 191)],
+            cheats: Cheats::new(),
         })
     }
 
@@ -298,6 +372,150 @@ impl StatusBar {
         }
         self.stopped = false;
         pal
+    }
+
+    /// `ST_Responder` (it never eats an event).
+    pub fn responder(&mut self, w: &mut World, ev: StEvent) -> Option<CheatAction> {
+        let pn = w.consoleplayer;
+        let mut action = None;
+        // Filter automap on/off.
+        if !ev.keydown && (ev.data1 as u32 & 0xffff_0000) == AM_MSGHEADER as u32 {
+            if ev.data1 == AM_MSGENTERED {
+                // st_gamestate = AutomapState
+                self.firsttime = true;
+            }
+            // AM_MSGEXITED: st_gamestate = FirstPersonState
+            return None;
+        }
+        if !ev.keydown {
+            return None;
+        }
+        // cht_CheckCheat takes a char
+        let key = ev.data2 as u8;
+        let c = &mut self.cheats;
+        if !w.netgame && w.gameskill != 4 {
+            if c.god.check(key) {
+                // 'dqd' cheat for toggleable god mode
+                let p = &mut w.players[pn];
+                p.cheats ^= CF_GODMODE;
+                if p.cheats & CF_GODMODE != 0 {
+                    if let Some(mo) = p.mo {
+                        w.mo_mut(mo).health = 100;
+                    }
+                    let p = &mut w.players[pn];
+                    p.health = 100;
+                    p.message = Some("Degreelessness Mode On".into());
+                } else {
+                    p.message = Some("Degreelessness Mode Off".into());
+                }
+            } else if c.ammonokey.check(key) {
+                // 'fa' cheat for killer fucking arsenal
+                let p = &mut w.players[pn];
+                p.armorpoints = 200;
+                p.armortype = 2;
+                p.weaponowned = [1; NUMWEAPONS];
+                for i in 0..NUMAMMO {
+                    p.ammo[i] = p.maxammo[i];
+                }
+                p.message = Some("Ammo (no keys) Added".into());
+            } else if c.ammo.check(key) {
+                // 'kfa' cheat for key full ammo
+                let p = &mut w.players[pn];
+                p.armorpoints = 200;
+                p.armortype = 2;
+                p.weaponowned = [1; NUMWEAPONS];
+                for i in 0..NUMAMMO {
+                    p.ammo[i] = p.maxammo[i];
+                }
+                p.cards = [1; NUMCARDS];
+                p.message = Some("Very Happy Ammo Added".into());
+            } else if c.mus.check(key) {
+                // 'mus' cheat for changing music
+                let buf = c.mus.param();
+                let (b0, b1) = (i32::from(buf[0] as i8), i32::from(buf[1] as i8));
+                let mut msg = "Music Change";
+                if w.gamemode == GameMode::Commercial || w.gameversion < GameVersion::Ultimate {
+                    let musnum = crate::sounds::MUS_RUNNIN + (b0 - 48) * 10 + b1 - 48 - 1;
+                    if (b0 - 48) * 10 + b1 - 48 > 35 {
+                        msg = "IMPOSSIBLE SELECTION";
+                    } else {
+                        action = Some(CheatAction::ChangeMusic(musnum));
+                    }
+                } else {
+                    let musnum = crate::sounds::MUS_E1M1 + (b0 - 49) * 9 + (b1 - 49);
+                    if (b0 - 49) * 9 + b1 - 49 > 31 {
+                        msg = "IMPOSSIBLE SELECTION";
+                    } else {
+                        action = Some(CheatAction::ChangeMusic(musnum));
+                    }
+                }
+                w.players[pn].message = Some(msg.into());
+            } else if (w.gamemode != GameMode::Commercial && c.noclip.check(key))
+                || (w.gamemode == GameMode::Commercial && c.commercial_noclip.check(key))
+            {
+                // Noclip cheat: idspispopd for Doom 1, idclip for the others
+                let p = &mut w.players[pn];
+                p.cheats ^= CF_NOCLIP;
+                p.message =
+                    Some(if p.cheats & CF_NOCLIP != 0 { "No Clipping Mode ON" } else { "No Clipping Mode OFF" }.into());
+            }
+            // 'behold?' power-up cheats
+            for i in 0..6 {
+                if self.cheats.powerup[i].check(key) {
+                    if w.players[pn].powers[i] == 0 {
+                        w.give_power(pn, i);
+                    } else if i != PW_STRENGTH {
+                        w.players[pn].powers[i] = 1;
+                    } else {
+                        w.players[pn].powers[i] = 0;
+                    }
+                    w.players[pn].message = Some("Power-up Toggled".into());
+                }
+            }
+            let c = &mut self.cheats;
+            if c.powerup[6].check(key) {
+                // 'behold' power-up menu
+                w.players[pn].message = Some("inVuln, Str, Inviso, Rad, Allmap, or Lite-amp".into());
+            } else if c.choppers.check(key) {
+                // 'choppers' invulnerability & chainsaw
+                let p = &mut w.players[pn];
+                p.weaponowned[WP_CHAINSAW as usize] = 1;
+                p.powers[PW_INVULNERABILITY] = 1;
+                p.message = Some("... doesn't suck - GM".into());
+            } else if c.mypos.check(key) {
+                // 'mypos' for player position
+                let mo = w.mo(w.players[pn].mo.expect("player mobj"));
+                let msg = format!("ang=0x{:x};x,y=(0x{:x},0x{:x})", mo.angle, mo.x as u32, mo.y as u32);
+                w.players[pn].message = Some(msg);
+            }
+        }
+        // 'clev' change-level cheat
+        if !w.netgame && self.cheats.clev.check(key) {
+            let buf = self.cheats.clev.param();
+            let (b0, b1) = (i32::from(buf[0] as i8), i32::from(buf[1] as i8));
+            let (mut epsd, map) = if w.gamemode == GameMode::Commercial {
+                (1, (b0 - 48) * 10 + b1 - 48)
+            } else {
+                (b0 - 48, b1 - 48)
+            };
+            // Chex.exe always warps to episode 1.
+            if w.gameversion == GameVersion::Chex {
+                epsd = 1;
+            }
+            // Catch invalid maps.
+            let bad = epsd < 1
+                || map < 1
+                || (w.gamemode == GameMode::Retail && (epsd > 4 || map > 9))
+                || (w.gamemode == GameMode::Registered && (epsd > 3 || map > 9))
+                || (w.gamemode == GameMode::Shareware && (epsd > 1 || map > 9))
+                || (w.gamemode == GameMode::Commercial && (epsd > 1 || map > 40));
+            if !bad {
+                // So be it.
+                w.players[pn].message = Some("Changing Level...".into());
+                action = Some(CheatAction::InitNew(w.gameskill, epsd, map));
+            }
+        }
+        action
     }
 
     /// `ST_calcPainOffset`.

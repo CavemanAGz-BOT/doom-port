@@ -20,6 +20,7 @@ pub mod floor;
 pub mod game;
 pub mod hud;
 pub mod info;
+pub mod input;
 pub mod inter;
 pub mod level;
 pub mod lights;

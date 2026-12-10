@@ -32,7 +32,7 @@ impl SimHooks<'_> {
 }
 
 impl Hooks for SimHooks<'_> {
-    fn build_ticcmd(&mut self, maketic: i32) -> TicCmd {
+    fn build_ticcmd(&mut self, maketic: i32, _keys: TicCmd) -> TicCmd {
         let mut cmd = TicCmd::default();
         if maketic >= 0 && (maketic as usize) < self.sc.cmds.len() {
             let c = &self.sc.cmds[maketic as usize];
