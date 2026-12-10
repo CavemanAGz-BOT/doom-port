@@ -5,6 +5,7 @@
 //! case as skipped, not failed.
 #![forbid(unsafe_code)]
 
+mod gamemode;
 mod levelmode;
 mod viewmode;
 mod mathmode;
@@ -48,8 +49,14 @@ fn main() -> ExitCode {
         }
     };
     let mode = MODES[sc.mode];
-    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" && mode != "view" && mode != "sim" {
+    if mode != "math" && mode != "wad" && mode != "texture" && mode != "patch" && mode != "level" && mode != "view" && mode != "sim" && mode != "game" {
         eprintln!("doomrs-harness: mode '{mode}' is not implemented yet");
+        return ExitCode::from(3);
+    }
+    if mode == "game" && (!sc.keys.is_empty() || !sc.calls.is_empty()) {
+        // The menus, the responders and level exits are not ported yet:
+        // only the title loop and demos (no input) run.
+        eprintln!("doomrs-harness: game mode with keys or calls is not implemented yet");
         return ExitCode::from(3);
     }
     let outpath = path(&args[3]);
@@ -78,8 +85,13 @@ fn main() -> ExitCode {
         viewmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
     } else if mode == "level" {
         levelmode::run(&sc, &mut out, &mut fullbuf).map(|f| frames = f)
-    } else if mode == "sim" {
-        match simmode::run(&sc, &mut out, &mut fullbuf) {
+    } else if mode == "sim" || mode == "game" {
+        let r = if mode == "sim" {
+            simmode::run(&sc, &mut out, &mut fullbuf)
+        } else {
+            gamemode::run(&sc, &mut out, &mut fullbuf)
+        };
+        match r {
             Ok((f, t)) => {
                 frames = f;
                 tick = t;

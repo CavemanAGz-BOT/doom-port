@@ -146,6 +146,7 @@ pub enum GameVersion {
 pub const GA_NOTHING: i32 = 0;
 pub const GA_LOADLEVEL: i32 = 1;
 pub const GA_NEWGAME: i32 = 2;
+pub const GA_PLAYDEMO: i32 = 5;
 pub const GA_COMPLETED: i32 = 6;
 pub const GA_VICTORY: i32 = 7;
 pub const GA_WORLDDONE: i32 = 8;
@@ -444,6 +445,9 @@ pub struct World {
     pub iquetail: usize,
     /// Set when the simulation reached code the port does not have yet.
     pub unimplemented: Option<String>,
+    /// Set when `P_SpawnPlayer` spawned the console player: the status bar
+    /// and the heads-up text start (`ST_Start`, `HU_Start`).
+    pub st_hu_start: bool,
     /// `onground` of p_user.c.
     pub(crate) onground: bool,
     /// p_map.c / p_maputl.c globals (map.rs).
@@ -506,6 +510,7 @@ impl World {
             iquehead: 0,
             iquetail: 0,
             unimplemented: None,
+            st_hu_start: false,
             onground: false,
             mv: Default::default(),
             sv: Default::default(),
@@ -855,7 +860,10 @@ impl World {
         if self.deathmatch != 0 {
             self.players[pn].cards = [1; NUMCARDS];
         }
-        // ST_Start and HU_Start for the console player: no simulation state.
+        if pn == self.consoleplayer {
+            // wake up the status bar and the heads up text
+            self.st_hu_start = true;
+        }
     }
 
     /// `G_PlayerReborn`.

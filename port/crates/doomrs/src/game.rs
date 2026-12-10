@@ -159,7 +159,19 @@ impl Game {
     /// `D_DoomMain` up to (not including) `D_DoomLoop`, for an IWAD that is
     /// already loaded. `args` is the whole command line. Returns `None`
     /// when the command line does not start a game (`D_StartTitle`).
-    pub fn start(mut wad: Wad, iwad_name: &[u8], args: &[Vec<u8>]) -> Result<Option<Game>, WadError> {
+    pub fn start(wad: Wad, iwad_name: &[u8], args: &[Vec<u8>]) -> Result<Option<Game>, WadError> {
+        let mut g = Game::new(wad, iwad_name, args)?;
+        if !g.opts.autostart {
+            return Ok(None);
+        }
+        let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
+        g.init_new(skill, episode, map)?;
+        Ok(Some(g))
+    }
+
+    /// `D_DoomMain` up to (not including) its `G_InitNew` or
+    /// `D_StartTitle`: the game with no level loaded.
+    pub fn new(mut wad: Wad, iwad_name: &[u8], args: &[Vec<u8>]) -> Result<Game, WadError> {
         let (gamemode, gameversion) = identify_version(&wad, iwad_name)?;
         let opts = Options::parse(args, gamemode);
         // R_Init
@@ -183,12 +195,7 @@ impl Game {
         g.world.has_map31 = g.wad.check_num_for_name(b"map31") >= 0;
         g.world.textureheight = g.rd.textureheight.clone();
         g.world.init_switch_list(&g.rd);
-        if !g.opts.autostart {
-            return Ok(None);
-        }
-        let (skill, episode, map) = (g.opts.startskill, g.opts.startepisode, g.opts.startmap);
-        g.init_new(skill, episode, map)?;
-        Ok(Some(g))
+        Ok(g)
     }
 
     /// `G_InitNew`.
