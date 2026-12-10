@@ -6,8 +6,10 @@
 #![forbid(unsafe_code)]
 
 pub mod angle;
+pub mod automap;
 pub mod bsp;
 pub mod ceiling;
+pub mod cheat;
 pub mod doors;
 pub mod display;
 pub mod dump;
